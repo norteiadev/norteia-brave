@@ -20,6 +20,7 @@ Mudança no contrato de ingestão com a norteia-api (`POST /api/internal/territo
 - Escritor e correções no coletor (`brave/`, `alembic/`, `scripts/`): `backend-python`.
 - Escritor e correções no Painel (`dashboard/`): `frontend-nextjs`; diff de UI/UX passa pela skill `ui-ux-pro-max` do repo antes da validação do usuário.
 - Revisão: `review-code`, só leitura, no mesmo worktree.
+- Pesquisa externa (fonte de dados do coletor, API de terceiro, lib Python, erro upstream): `researcher`, só leitura, antes do G1; relatório em `~/AI/work-task/<slug>/research/` e caminho no plano.
 
 ## Verificação
 
