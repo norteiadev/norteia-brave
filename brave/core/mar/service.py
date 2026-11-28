@@ -538,9 +538,15 @@ def build_push_payload(
     # an attraction with no editorial data keeps today's payload — and push_hash — exactly.
     editorial = canonical.get("editorial")
     if isinstance(editorial, dict):
+        # A column present as None is a tombstone (the resolver: its claim is gone). Once the API
+        # holds a copy (push_hash) it is sent as null to clear it — omitted, the API keeps the
+        # old text; before that there is nothing to clear, so it is omitted like a blank.
+        pushed = bool(getattr(mar_record, "push_hash", None))
         for column in EDITORIAL_ATTRACTION_FIELDS:
             text = editorial.get(column)
             if isinstance(text, str) and text.strip():
                 payload[column] = text
+            elif text is None and column in editorial and pushed:
+                payload[column] = None
 
     return payload

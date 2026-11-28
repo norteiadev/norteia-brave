@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from brave.clients.parallel import ParallelSearch
+from brave.core.mar.service import build_push_payload, upsert_mar_snapshot
 from brave.core.models import (
     EditorialClaim,
     EditorialDocument,
@@ -394,3 +395,34 @@ def test_refilter_keeps_a_mixed_column_matched_without_the_excluded_url(session)
     now = claims(session)["how_to_get_there"]
     assert (now.status, now.evidence, now.value) == ("matched", GOV, old.value)
     assert web.refilter(session, UF) == web.RefilterResult()  # idempotent
+
+
+def test_a_column_held_by_refilter_is_cleared_on_the_api_with_an_explicit_null(session) -> None:
+    rio = attraction(session)
+    run(session, LLM(), Search())
+    resolve_uf(session, UF, today=TODAY, sources=["web_parallel"])
+    session.refresh(rio)
+    assert set(rio.normalized["editorial"]) == {"how_to_get_there", "tips"}
+    mar = upsert_mar_snapshot(session, rio)
+    mar.push_hash = "pushed"  # the API already holds the airial text
+    payload = build_push_payload(mar, rio)
+    assert payload["tips"] and payload["how_to_get_there"]
+
+    # the host is excluded later: the stored search only has the AI guide now
+    for c in claims(session).values():
+        if c.status == "matched":
+            c.evidence = AI_GUIDE
+            session.get(EditorialDocumentVersion, c.version_id).html = json.dumps(
+                {"results": [AI_RESULT]}
+            )
+    session.flush()
+    assert web.refilter(session, UF).held == 2
+    resolve_uf(session, UF, today=TODAY, sources=["web_parallel"])
+    session.refresh(rio)
+    assert rio.normalized["editorial"] == {"how_to_get_there": None, "tips": None}
+
+    mar = upsert_mar_snapshot(session, rio)
+    assert mar.superseded_by_id is None and mar.push_hash == "pushed"
+    payload = build_push_payload(mar, rio)
+    assert payload["tips"] is None and payload["how_to_get_there"] is None
+    assert "curiosities" not in payload  # never filled: omitted

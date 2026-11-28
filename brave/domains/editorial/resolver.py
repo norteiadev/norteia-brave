@@ -10,7 +10,9 @@ claim of the UF is re-matched each time):
      ``rio_records.normalized["editorial"]`` with ONE atomic UPDATE (``jsonb_set`` on that key;
      no read-modify-write of the whole column, so a concurrent writer of another key cannot be
      clobbered by a stale snapshot). ``processed_at`` is bumped only when the dict actually
-     changed — it is what makes the Mar outbox republish, and what keeps a second run silent;
+     changed — it is what makes the Mar outbox republish, and what keeps a second run silent.
+     A column that lost its claim stays in the dict as ``None`` (tombstone), so the push sends
+     an explicit null and norteia-api clears it; a column never filled gets none;
   3. per matched destination, upsert ``editorial_destinations`` (its own outbox: destinations
      are not in Mar). Its ``source_ref`` is the one the API already has: the most common
      ``parent_source_ref`` of the município's attractions, else ``ibge:<UF>:<ibge>``.
@@ -70,26 +72,46 @@ class ResolveResult:
     destinations_changed: int = 0
 
 
+# A column that was in ``normalized["editorial"]`` and lost its matched claim is not dropped from
+# the dict: it stays as a null (a tombstone), because the Mar payload only sends an explicit
+# null for a key present as None (``service.build_push_payload``) — omitted, norteia-api keeps
+# the old text. A column never filled gets no tombstone. Old tombstones are kept (idempotent).
+_MERGED_EDITORIAL = """
+    (CAST(:val AS jsonb) || coalesce(
+        (SELECT jsonb_object_agg(e.key, 'null'::jsonb)
+           FROM jsonb_each(CASE WHEN jsonb_typeof(CAST(normalized AS jsonb) -> 'editorial') = 'object'
+                                THEN CAST(normalized AS jsonb) -> 'editorial'
+                                ELSE '{}'::jsonb END) AS e
+          WHERE NOT jsonb_exists(CAST(:val AS jsonb), e.key)),
+        '{}'::jsonb))
+"""
 # clock_timestamp(), not now(): now() is the TRANSACTION start, which can precede a
 # push_attempted_at stamped meanwhile and make the Mar outbox think the row is not newer.
 _SET_EDITORIAL = text(
-    """
+    f"""
     UPDATE rio_records
        SET normalized = CAST(
-               jsonb_set(coalesce(CAST(normalized AS jsonb), '{}'::jsonb),
-                         '{editorial}', CAST(:val AS jsonb), true) AS json),
+               jsonb_set(coalesce(CAST(normalized AS jsonb), '{{}}'::jsonb),
+                         '{{editorial}}', {_MERGED_EDITORIAL}, true) AS json),
            processed_at = clock_timestamp()
      WHERE canonical_key = :key AND uf = :uf AND entity_type = 'attraction'
-       AND (CAST(normalized AS jsonb) -> 'editorial') IS DISTINCT FROM CAST(:val AS jsonb)
+       AND (CAST(normalized AS jsonb) -> 'editorial') IS DISTINCT FROM {_MERGED_EDITORIAL}
     """
 )
+# No matched claim left at all: every column that still has a value turns into a tombstone.
 _CLEAR_EDITORIAL = text(
     """
     UPDATE rio_records
-       SET normalized = CAST(CAST(normalized AS jsonb) - 'editorial' AS json),
+       SET normalized = CAST(
+               jsonb_set(CAST(normalized AS jsonb), '{editorial}',
+                         (SELECT jsonb_object_agg(e.key, 'null'::jsonb)
+                            FROM jsonb_each(CAST(normalized AS jsonb) -> 'editorial') AS e),
+                         false) AS json),
            processed_at = clock_timestamp()
      WHERE uf = :uf AND entity_type = 'attraction'
-       AND jsonb_exists(CAST(normalized AS jsonb), 'editorial')
+       AND jsonb_typeof(CAST(normalized AS jsonb) -> 'editorial') = 'object'
+       AND EXISTS (SELECT 1 FROM jsonb_each(CAST(normalized AS jsonb) -> 'editorial') AS e
+                    WHERE e.value <> 'null'::jsonb)
        AND canonical_key <> ALL(CAST(:keep AS text[]))
     """
 )

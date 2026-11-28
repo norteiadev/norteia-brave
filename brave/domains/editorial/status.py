@@ -17,7 +17,8 @@ _FIELDS_WRITTEN = text(
     """
     SELECT count(DISTINCT r.id), count(k.key)
       FROM rio_records r
-      JOIN LATERAL jsonb_object_keys(CAST(r.normalized AS jsonb) -> 'editorial') AS k(key) ON true
+      JOIN LATERAL jsonb_each(CAST(r.normalized AS jsonb) -> 'editorial') AS k(key, value)
+        ON k.value <> 'null'::jsonb  -- a tombstone (cleared column) is not a written field
      WHERE r.entity_type = 'attraction'
        AND jsonb_typeof(CAST(r.normalized AS jsonb) -> 'editorial') = 'object'
        AND (CAST(:uf AS text) IS NULL OR r.uf = :uf)
