@@ -11,8 +11,9 @@ claim of the UF is re-matched each time):
      no read-modify-write of the whole column, so a concurrent writer of another key cannot be
      clobbered by a stale snapshot). ``processed_at`` is bumped only when the dict actually
      changed — it is what makes the Mar outbox republish, and what keeps a second run silent.
-     A column that lost its claim stays in the dict as ``None`` (tombstone), so the push sends
-     an explicit null and norteia-api clears it; a column never filled gets none;
+     A column that lost its claim stays in the dict as ``None`` (tombstone), so the push lists
+     it in ``editorial_cleared`` (once the API holds a copy) and norteia-api zeroes exactly
+     those columns; a column never filled gets none;
   3. per matched destination, upsert ``editorial_destinations`` (its own outbox: destinations
      are not in Mar). Its ``source_ref`` is the one the API already has: the most common
      ``parent_source_ref`` of the município's attractions, else ``ibge:<UF>:<ibge>``.
@@ -73,9 +74,11 @@ class ResolveResult:
 
 
 # A column that was in ``normalized["editorial"]`` and lost its matched claim is not dropped from
-# the dict: it stays as a null (a tombstone), because the Mar payload only sends an explicit
-# null for a key present as None (``service.build_push_payload``) — omitted, norteia-api keeps
-# the old text. A column never filled gets no tombstone. Old tombstones are kept (idempotent).
+# the dict: it stays as a null (a tombstone), because ``service.build_push_payload`` lists a key
+# present as None in ``payload["editorial_cleared"]`` (when a push_hash says the API holds a
+# copy) and norteia-api zeroes only the listed columns — a key that is merely absent leaves the
+# old text there (and a null value is ignored by the API). A column never filled gets no
+# tombstone. Old tombstones are kept (idempotent).
 _MERGED_EDITORIAL = """
     (CAST(:val AS jsonb) || coalesce(
         (SELECT jsonb_object_agg(e.key, 'null'::jsonb)
