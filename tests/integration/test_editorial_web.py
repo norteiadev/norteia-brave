@@ -195,6 +195,21 @@ def test_drop_reason(column, value, reason) -> None:
     assert web.drop_reason(column, value, [GOV], "trecho qualquer") == reason
 
 
+@pytest.mark.parametrize(
+    ("sources", "dropped", "text"),
+    [
+        ([GOV, "https://b.gov.br/x"], None, f"{GOV} https://b.gov.br/x"),
+        ([GOV], "enchimento", f"descartado: enchimento | {GOV}"),
+        ([], "sem fonte da busca", "descartado: sem fonte da busca"),
+        ([], None, ""),
+    ],
+)
+def test_evidence_is_written_and_read_back_the_same_way(sources, dropped, text) -> None:
+    assert web.format_evidence(sources, dropped) == text
+    assert web.read_evidence(text) == sources
+    assert web.read_evidence(None) == []
+
+
 # -- the run ------------------------------------------------------------------------------------
 
 
@@ -397,7 +412,7 @@ def test_refilter_keeps_a_mixed_column_matched_without_the_excluded_url(session)
     assert web.refilter(session, UF) == web.RefilterResult()  # idempotent
 
 
-def test_a_column_held_by_refilter_is_cleared_on_the_api_with_an_explicit_null(session) -> None:
+def test_a_column_held_by_refilter_is_listed_in_editorial_cleared_on_the_push(session) -> None:
     rio = attraction(session)
     run(session, LLM(), Search())
     resolve_uf(session, UF, today=TODAY, sources=["web_parallel"])
@@ -424,5 +439,5 @@ def test_a_column_held_by_refilter_is_cleared_on_the_api_with_an_explicit_null(s
     mar = upsert_mar_snapshot(session, rio)
     assert mar.superseded_by_id is None and mar.push_hash == "pushed"
     payload = build_push_payload(mar, rio)
-    assert payload["tips"] is None and payload["how_to_get_there"] is None
-    assert "curiosities" not in payload  # never filled: omitted
+    assert payload["editorial_cleared"] == ["how_to_get_there", "tips"]
+    assert not {"tips", "how_to_get_there", "curiosities"} & set(payload)

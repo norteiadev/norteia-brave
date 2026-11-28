@@ -139,6 +139,13 @@ def test_a_cleared_column_is_not_a_written_field(session) -> None:
     assert f["editorial"] == {"attractions": 1, "fields": 1}
 
 
+def test_an_attraction_with_only_tombstones_is_not_counted_as_with_editorial(session) -> None:
+    _rio(session, "t1", {"tips": "Dica.", "curiosities": None})
+    _rio(session, "t2", {"tips": None})
+    session.flush()
+    assert _funnel(session, "ZZ")["attraction_push"]["with_editorial"] == 1
+
+
 def test_funnel_counts_every_claim_status_including_the_ones_that_are_held(session) -> None:
     d = _doc(session, "st", extracted_at=NOW)
     for status in ("superseded", "held_copied", "pending_validation", "outdated", "unverified"):

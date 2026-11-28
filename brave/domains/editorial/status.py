@@ -43,6 +43,9 @@ _ATTRACTION_PUSH = text(
       LEFT JOIN mar_records m ON m.rio_id = r.id AND m.superseded_by_id IS NULL
      WHERE r.entity_type = 'attraction'
        AND jsonb_typeof(CAST(r.normalized AS jsonb) -> 'editorial') = 'object'
+       AND EXISTS (SELECT 1  -- only tombstones (cleared columns) is no editorial, as in _FIELDS_WRITTEN
+                     FROM jsonb_each(CAST(r.normalized AS jsonb) -> 'editorial') AS k
+                    WHERE k.value <> 'null'::jsonb)
        AND (CAST(:uf AS text) IS NULL OR r.uf = :uf)
     """
 )

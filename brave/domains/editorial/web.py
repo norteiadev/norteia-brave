@@ -206,6 +206,27 @@ def drop_reason(column: str, value: str, sources: list[str], excerpts: str) -> s
     return None
 
 
+def format_evidence(sources: list[str], dropped: str | None = None) -> str:
+    """The ``evidence`` of a claim: the cited URLs, or ``descartado: <motivo> | <urls>`` for a
+    held column. ``read_evidence`` is its inverse."""
+    if dropped is None:
+        return " ".join(sources)
+    return f"descartado: {dropped} | {' '.join(sources)}".strip(" |")
+
+
+def read_evidence(evidence: str | None) -> list[str]:
+    """The URLs a claim cites, whether its evidence is matched-style or ``descartado: ... | ...``."""
+    text = evidence or ""
+    return (text.partition("|")[2] if text.startswith("descartado:") else text).split()
+
+
+def _keys_and_excerpts(results: list[dict[str, Any]]) -> tuple[set[str], str]:
+    """The URL keys the search returned and its excerpts, as one text (what a source must be in,
+    and what a copy is measured against)."""
+    keys = {_url_key(str(r["url"])) for r in results}
+    return keys, "\n".join("\n".join(r.get("excerpts") or []) for r in results)
+
+
 def build_prompt(name: str, municipio: str | None, uf: str, results: list[dict[str, Any]]) -> str:
     where = f"{municipio}/{uf}" if municipio else uf
     fields = "\n".join(f"- {f}: {LABEL[f]}" for f in FIELDS)
@@ -228,8 +249,7 @@ def read_answer(text: str, results: list[dict[str, Any]]) -> list[WebField]:
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("the answer is not a JSON object")
-    keys = {_url_key(str(r["url"])) for r in results}
-    excerpts = "\n".join("\n".join(r.get("excerpts") or []) for r in results)
+    keys, excerpts = _keys_and_excerpts(results)
     out: list[WebField] = []
     for column in FIELDS:
         item = data.get(column) if isinstance(data.get(column), dict) else {}
@@ -368,11 +388,7 @@ def _store(
                 field=f.column,
                 value=f.value,
                 stability=stability_of(f.column),
-                evidence=(
-                    " ".join(f.sources)
-                    if f.dropped is None
-                    else f"descartado: {f.dropped} | {' '.join(f.sources)}".strip(" |")
-                ),
+                evidence=format_evidence(f.sources, f.dropped),
                 published_time=today,
                 status="held_web" if f.dropped else "matched",
             )  # fmt: skip
@@ -460,10 +476,8 @@ def refilter(session: Session, uf: str) -> RefilterResult:
         if version is None:
             continue
         results = usable_results(json.loads(version.html).get("results") or [])
-        keys = {_url_key(str(r["url"])) for r in results}
-        excerpts = "\n".join("\n".join(r.get("excerpts") or []) for r in results)
-        evidence = c.evidence or ""
-        original = (evidence.partition("|")[2] if c.status == "held_web" else evidence).split()
+        keys, excerpts = _keys_and_excerpts(results)
+        original = read_evidence(c.evidence)
         sources = [u for u in original if _url_key(u) in keys]
         reason = drop_reason(c.field, str(c.value), sources, excerpts)
         if c.status == "held_web":
@@ -476,10 +490,9 @@ def refilter(session: Session, uf: str) -> RefilterResult:
             trimmed += 1
         else:
             continue
-        status, new_evidence = "matched", " ".join(sources)
+        status, new_evidence = "matched", format_evidence(sources)
         if reason is not None:
-            status = "held_web"
-            new_evidence = f"descartado: {reason} | {' '.join(original)}".strip(" |")
+            status, new_evidence = "held_web", format_evidence(original, reason)
         c.superseded_from_status, c.status, c.superseded_at = c.status, "superseded", now
         session.add(
             EditorialClaim(

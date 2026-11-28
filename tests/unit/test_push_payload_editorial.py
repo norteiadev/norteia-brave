@@ -55,17 +55,35 @@ def test_only_the_filled_columns_are_sent_when_the_api_holds_nothing_yet() -> No
     assert not {"tips", "accessibility", "how_to_get_there", "local_infrastructure"} & set(payload)
 
 
-def test_a_tombstone_is_sent_as_null_only_once_the_api_holds_a_copy() -> None:
-    canonical = {**BASE, "editorial": {"tips": None, "curiosities": "Fato.", "accessibility": ""}}
+def test_a_tombstone_is_listed_in_editorial_cleared_once_the_api_holds_a_copy() -> None:
+    canonical = {
+        **BASE,
+        "editorial": {
+            "tips": None,
+            "how_to_get_there": None,
+            "curiosities": "Fato.",
+            "accessibility": "",
+            "price": None,  # not a pushed column: never listed
+        },
+    }
     sent = build_push_payload(_mar(canonical, push_hash="abc"), None)
-    assert sent["tips"] is None and "tips" in sent  # explicit null: the API clears the column
+    assert sent["editorial_cleared"] == ["how_to_get_there", "tips"]  # sorted
+    assert not {"tips", "how_to_get_there"} & set(sent)  # never an explicit null on the column
     assert sent["curiosities"] == "Fato."
     assert "accessibility" not in sent  # blank is not a tombstone
-    assert "how_to_get_there" not in sent  # never in the dict: omitted, the API keeps its own
 
     never_pushed = build_push_payload(_mar(canonical), None)
-    assert "tips" not in never_pushed  # nothing on the API to clear
+    assert "editorial_cleared" not in never_pushed  # nothing on the API to clear
+    assert not {"tips", "how_to_get_there"} & set(never_pushed)
     assert never_pushed["curiosities"] == "Fato."
+
+
+def test_a_column_with_text_is_never_listed_as_cleared() -> None:
+    editorial = {"tips": "Dica.", "curiosities": None}
+    sent = build_push_payload(_mar({**BASE, "editorial": editorial}, push_hash="abc"), None)
+    assert sent["tips"] == "Dica." and sent["editorial_cleared"] == ["curiosities"]
+    no_tombstone = build_push_payload(_mar({**BASE, "editorial": {"tips": "Dica."}}, "abc"), None)
+    assert "editorial_cleared" not in no_tombstone
 
 
 def test_volatile_or_unknown_editorial_keys_are_never_pushed() -> None:

@@ -201,8 +201,9 @@ ATTRACTION_EDITORIAL_PAYLOAD = _payload(
 )
 
 # A re-push of an attraction that already reached the API (push_hash) whose editorial columns
-# lost their claim: the tombstones ride as explicit nulls, which the API accepts
-# (IngestAttractionRequest: 'sometimes', 'nullable', 'string') and clears the columns with.
+# lost their claim: the API ignores a null on these columns ("never erase what the row has"), so
+# the columns ride listed in `editorial_cleared` (distinct names among the five editorial
+# columns, no value for them in the same payload) and the API zeroes exactly those.
 ATTRACTION_EDITORIAL_CLEARED_PAYLOAD = _payload(
     "attraction",
     "tripadvisor:attraction:2400001",
@@ -254,7 +255,7 @@ _API_ATTRACTION_KEYS = {
     "longitude", "address", "instagram", "whatsapp", "telefone", "website", "opening_hours",
     "accessibility", "how_to_get_there", "tips", "safety_alerts", "local_infrastructure",
     "curiosities", "reliability_score", "provenance", "visibility", "published_at",
-    "destino", "place",
+    "destino", "place", "editorial_cleared",
 }
 _API_DESTINO_KEYS = {"source_ref", "source", "tourist_name", "municipio_ibge",
                      "reliability_score", "provenance"}
@@ -355,7 +356,7 @@ def test_push_destination_idempotent_contract():
          ATTRACTION_BULK_PAYLOAD),
         ("a Places-lane attraction Mar push", ATTRACTION_PLACES_PAYLOAD),
         ("an attraction Mar push carrying the editorial columns", ATTRACTION_EDITORIAL_PAYLOAD),
-        ("an attraction Mar push clearing editorial columns with null",
+        ("an attraction Mar push clearing editorial columns",
          ATTRACTION_EDITORIAL_CLEARED_PAYLOAD),
     ],
 )
@@ -446,11 +447,11 @@ def test_editorial_payloads_carry_only_filled_stable_columns():
     assert "safety_alerts" not in DESTINATION_EDITORIAL_PAYLOAD
 
 
-def test_a_cleared_editorial_column_rides_as_an_explicit_null() -> None:
+def test_a_cleared_editorial_column_is_listed_never_sent_as_null() -> None:
     p = ATTRACTION_EDITORIAL_CLEARED_PAYLOAD
-    assert p["how_to_get_there"] is None and p["tips"] is None
-    assert "how_to_get_there" in p and "tips" in p
-    assert p["curiosities"] and "accessibility" not in p  # never filled: omitted
+    assert p["editorial_cleared"] == ["how_to_get_there", "tips"]
+    assert not {"how_to_get_there", "tips"} & set(p)  # listed + value in one payload is a 422
+    assert p["curiosities"] and "accessibility" not in p  # filled / never filled
 
 
 def test_lane_shapes_carry_the_contract_fixes():
