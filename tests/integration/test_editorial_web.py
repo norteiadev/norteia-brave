@@ -162,6 +162,21 @@ def test_the_blog_and_low_signal_hosts_never_reach_the_prompt() -> None:
 
 
 @pytest.mark.parametrize(
+    "host",
+    [
+        "airial.travel", "audiala.com", "embarca.ai", "wanderlog.com", "evendo.com",
+        "cidadeturismo.com.br", "praia.info", "locaisdobrasil.com.br",
+    ],
+)  # fmt: skip
+def test_ai_generated_guides_and_review_aggregators_never_reach_the_prompt(host) -> None:
+    results = [
+        {"url": GOV, "excerpts": ["ok"]},
+        {"url": f"https://www.{host}/guia/pancas", "excerpts": ["texto"]},
+    ]
+    assert [r["url"] for r in web.usable_results(results)] == [GOV]
+
+
+@pytest.mark.parametrize(
     ("column", "value", "reason"),
     [
         ("tips", "Curto.", "curto"),
@@ -322,10 +337,60 @@ def test_refilter_releases_a_held_column_the_current_filters_pass(session) -> No
     held.status, held.evidence = "held_web", f"descartado: cópia do trecho | {GOV}"
     session.flush()
 
-    assert web.refilter(session, UF) == 1
+    done = web.refilter(session, UF)
+    assert (done.released, done.held) == (1, 0)
     session.expire_all()
     assert session.get(EditorialClaim, held.id).status == "superseded"
     now = claims(session)["how_to_get_there"]
     assert (now.status, now.evidence, now.value) == ("matched", GOV, held.value)
     assert claims(session)["curiosities"].status == "held_web"  # still sem fonte
-    assert web.refilter(session, UF) == 0
+    assert web.refilter(session, UF) == web.RefilterResult()
+
+
+AI_GUIDE = "https://www.airial.travel/pt/brasil/pancas/pedra-do-frade"
+AI_RESULT = {"url": AI_GUIDE, "title": "Airial", "excerpts": ["guia gerado"]}
+
+
+def stored_with_sources(session, sources, *, results):
+    """A filled attraction whose how_to_get_there claim cites ``sources`` (the search that was
+    stored kept ``results``, as it was when the host was still accepted)."""
+    attraction(session)
+    gov = {"url": GOV, "excerpts": [ROUTE]}
+    run(session, LLM(), Search(results=[gov]))
+    c = claims(session)["how_to_get_there"]
+    version = session.get(EditorialDocumentVersion, c.version_id)
+    version.html = json.dumps({"results": [gov, *results]})
+    c.status, c.evidence = "matched", " ".join(sources)
+    session.flush()
+    return c
+
+
+def test_refilter_holds_a_matched_column_whose_only_source_is_an_excluded_host(session) -> None:
+    old = stored_with_sources(session, [AI_GUIDE], results=[AI_RESULT])
+
+    done = web.refilter(session, UF)
+
+    assert (done.released, done.held) == (0, 1)
+    session.expire_all()
+    old = session.get(EditorialClaim, old.id)
+    assert (old.status, old.superseded_from_status) == ("superseded", "matched")
+    assert old.superseded_at is not None
+    now = claims(session)["how_to_get_there"]
+    assert now.status == "held_web"
+    assert now.evidence == f"descartado: sem fonte da busca | {AI_GUIDE}"
+    assert now.value == old.value
+    assert session.get(EditorialClaim, old.id) is not None  # nothing was deleted
+    assert web.refilter(session, UF) == web.RefilterResult()  # idempotent
+
+
+def test_refilter_keeps_a_mixed_column_matched_without_the_excluded_url(session) -> None:
+    old = stored_with_sources(session, [AI_GUIDE, GOV], results=[AI_RESULT])
+
+    done = web.refilter(session, UF)
+
+    assert (done.released, done.held, done.trimmed) == (0, 0, 1)
+    session.expire_all()
+    assert session.get(EditorialClaim, old.id).status == "superseded"
+    now = claims(session)["how_to_get_there"]
+    assert (now.status, now.evidence, now.value) == ("matched", GOV, old.value)
+    assert web.refilter(session, UF) == web.RefilterResult()  # idempotent

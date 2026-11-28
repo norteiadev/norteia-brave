@@ -76,6 +76,16 @@ EXCLUDED_HOSTS: tuple[str, ...] = (
     "booking.com",
     "facebook.com",
     "instagram.com",
+    # conteúdo gerado por IA / agregador de avaliações (verificado em 28/11/2026): reescreve
+    # avaliações e redes sociais de terceiros, sem fonte primária.
+    "airial.travel",
+    "audiala.com",
+    "embarca.ai",
+    "wanderlog.com",
+    "evendo.com",
+    "cidadeturismo.com.br",
+    "praia.info",
+    "locaisdobrasil.com.br",
 )
 
 LABEL: dict[str, str] = {
@@ -421,29 +431,55 @@ async def fill(
     return result
 
 
-def refilter(session: Session, uf: str) -> int:
-    """Re-apply the current filters to the held columns of ``uf``'s web documents, against the
-    search stored with them (no search, no generation). A column that now passes supersedes its
-    held claim with a ``matched`` one; nothing is deleted. Returns how many were released."""
-    held = session.scalars(
+@dataclass(frozen=True)
+class RefilterResult:
+    released: int = 0  # held_web columns that now pass (new matched claim)
+    held: int = 0  # matched columns that no longer pass (new held_web claim)
+    trimmed: int = 0  # matched columns that still pass but lost a source (new matched claim)
+
+
+def refilter(session: Session, uf: str) -> RefilterResult:
+    """Re-apply the current filters to the web columns of ``uf`` (held and matched), against the
+    search stored with them (no search, no generation). The sources of a claim are recomputed
+    against the stored results the way the fill does, so a host excluded since then drops out.
+    A held column that now passes, a matched one that no longer does, and a matched one that only
+    lost a source each supersede their claim with a new one; nothing is deleted. Idempotent."""
+    claims = session.scalars(
         select(EditorialClaim)
         .join(EditorialDocument, EditorialDocument.url == EditorialClaim.document_url)
         .where(
             EditorialClaim.source == SOURCE,
-            EditorialClaim.status == "held_web",
+            EditorialClaim.status.in_(("held_web", "matched")),
             EditorialDocument.uf == uf.upper(),
         )
     ).all()
-    now, released = datetime.now(UTC), 0
-    for c in held:
+    now = datetime.now(UTC)
+    released = held = trimmed = 0
+    for c in claims:
         version = session.get(EditorialDocumentVersion, c.version_id)
         if version is None:
             continue
         results = usable_results(json.loads(version.html).get("results") or [])
+        keys = {_url_key(str(r["url"])) for r in results}
         excerpts = "\n".join("\n".join(r.get("excerpts") or []) for r in results)
-        sources = (c.evidence or "").partition("|")[2].split()
-        if drop_reason(c.field, str(c.value), sources, excerpts) is not None:
+        evidence = c.evidence or ""
+        original = (evidence.partition("|")[2] if c.status == "held_web" else evidence).split()
+        sources = [u for u in original if _url_key(u) in keys]
+        reason = drop_reason(c.field, str(c.value), sources, excerpts)
+        if c.status == "held_web":
+            if reason is not None:
+                continue
+            released += 1
+        elif reason is not None:
+            held += 1
+        elif len(sources) < len(original):
+            trimmed += 1
+        else:
             continue
+        status, new_evidence = "matched", " ".join(sources)
+        if reason is not None:
+            status = "held_web"
+            new_evidence = f"descartado: {reason} | {' '.join(original)}".strip(" |")
         c.superseded_from_status, c.status, c.superseded_at = c.status, "superseded", now
         session.add(
             EditorialClaim(
@@ -459,11 +495,10 @@ def refilter(session: Session, uf: str) -> int:
                 field=c.field,
                 value=c.value,
                 stability=c.stability,
-                evidence=" ".join(sources),
+                evidence=new_evidence,
                 published_time=c.published_time,
-                status="matched",
+                status=status,
             )  # fmt: skip
         )
-        released += 1
     session.flush()
-    return released
+    return RefilterResult(released, held, trimmed)
