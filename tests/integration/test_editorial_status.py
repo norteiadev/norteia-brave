@@ -139,11 +139,29 @@ def test_a_cleared_column_is_not_a_written_field(session) -> None:
     assert f["editorial"] == {"attractions": 1, "fields": 1}
 
 
-def test_an_attraction_with_only_tombstones_is_not_counted_as_with_editorial(session) -> None:
-    _rio(session, "t1", {"tips": "Dica.", "curiosities": None})
-    _rio(session, "t2", {"tips": None})
-    session.flush()
-    assert _funnel(session, "ZZ")["attraction_push"]["with_editorial"] == 1
+def test_an_attraction_with_only_tombstones_has_no_editorial_but_still_a_push_to_do(
+    session,
+) -> None:
+    written = NOW - timedelta(hours=1)
+    _mar(session, _rio(session, "t1", {"tips": "Dica.", "curiosities": None}, processed_at=written))
+    pending = _rio(session, "t2", {"tips": None, "curiosities": None}, processed_at=written)
+    _mar(session, pending)  # the editorial_cleared push is still to go
+    rejected = _rio(session, "t3", {"tips": None}, processed_at=written)
+    _mar(session, rejected, push_error="422: bad")
+    sent = _rio(session, "t4", {"tips": None}, processed_at=written)
+    _mar(session, sent, pushed_at=NOW)
+    _rio(session, "t5", {"tips": None}, routing="dlq", processed_at=written)
+
+    f = _funnel(session, "ZZ")
+    assert f["attraction_push"] == {
+        "with_editorial": 1,  # only t1 has a filled column
+        "in_mar": 4,
+        "pushed": 1,
+        "pending": 2,  # t1 and t2
+        "error": 1,
+        "not_in_mar": 1,  # t5, in the DLQ
+    }
+    assert f["editorial"] == {"attractions": 1, "fields": 1}
 
 
 def test_funnel_counts_every_claim_status_including_the_ones_that_are_held(session) -> None:

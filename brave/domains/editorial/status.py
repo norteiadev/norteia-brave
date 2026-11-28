@@ -29,23 +29,30 @@ _FIELDS_WRITTEN = text(
 # and where their ACTIVE Mar row stands. A push at or after processed_at carried the current
 # editorial (publish re-derives the snapshot before it POSTs); an older push or none is the
 # Mar outbox still to drain; push_error is a rejection that waits for a change.
+# An attraction whose columns are ALL tombstones (cleared, null) has no editorial to count as
+# ``with_editorial`` (as in _FIELDS_WRITTEN) but still has its ``editorial_cleared`` push to do,
+# so it stays in every other count. Last column: all of them, to derive not_in_mar.
 _ATTRACTION_PUSH = text(
     """
-    SELECT count(*),
+    SELECT count(*) FILTER (WHERE e.filled),
            count(*) FILTER (WHERE r.routing = 'mar' AND m.id IS NOT NULL),
            count(*) FILTER (WHERE r.routing = 'mar' AND m.push_error IS NULL
                               AND m.pushed_at >= coalesce(r.processed_at, '-infinity')),
            count(*) FILTER (WHERE r.routing = 'mar' AND m.id IS NOT NULL AND m.push_error IS NULL
                               AND (m.pushed_at IS NULL
                                    OR m.pushed_at < coalesce(r.processed_at, '-infinity'))),
-           count(*) FILTER (WHERE r.routing = 'mar' AND m.push_error IS NOT NULL)
+           count(*) FILTER (WHERE r.routing = 'mar' AND m.push_error IS NOT NULL),
+           count(*)
       FROM rio_records r
       LEFT JOIN mar_records m ON m.rio_id = r.id AND m.superseded_by_id IS NULL
+      CROSS JOIN LATERAL (
+            SELECT coalesce(bool_or(k.value <> 'null'::jsonb), false) AS filled
+              FROM jsonb_each(CASE WHEN jsonb_typeof(CAST(r.normalized AS jsonb) -> 'editorial') = 'object'
+                                   THEN CAST(r.normalized AS jsonb) -> 'editorial'
+                                   ELSE '{}'::jsonb END) AS k
+      ) AS e
      WHERE r.entity_type = 'attraction'
        AND jsonb_typeof(CAST(r.normalized AS jsonb) -> 'editorial') = 'object'
-       AND EXISTS (SELECT 1  -- only tombstones (cleared columns) is no editorial, as in _FIELDS_WRITTEN
-                     FROM jsonb_each(CAST(r.normalized AS jsonb) -> 'editorial') AS k
-                    WHERE k.value <> 'null'::jsonb)
        AND (CAST(:uf AS text) IS NULL OR r.uf = :uf)
     """
 )
@@ -83,7 +90,7 @@ def funnel(
         .where(*in_uf, EditorialClaim.status == "matched", EditorialClaim.entity_kind == "atrativo")
     )
     written_records, written_fields = session.execute(_FIELDS_WRITTEN, {"uf": uf}).one()
-    with_editorial, in_mar, pushed, push_pending, push_error = session.execute(
+    with_editorial, in_mar, pushed, push_pending, push_error, carrying = session.execute(
         _ATTRACTION_PUSH, {"uf": uf}
     ).one()
 
@@ -145,7 +152,7 @@ def funnel(
             "pushed": pushed,
             "pending": push_pending,
             "error": push_error,
-            "not_in_mar": with_editorial - in_mar,
+            "not_in_mar": carrying - in_mar,
         },
         "llm_cost_usd": float(cost or 0),
         "validation": {
