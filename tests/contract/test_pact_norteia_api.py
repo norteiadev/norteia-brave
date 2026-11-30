@@ -79,8 +79,16 @@ _RAW_HOURS = [
 ]
 
 
-def _payload(entity_type: str, source_ref: str, canonical: dict, uf: str, score: float) -> dict:
+def _payload(
+    entity_type: str,
+    source_ref: str,
+    canonical: dict,
+    uf: str,
+    score: float,
+    push_hash: str | None = None,
+) -> dict:
     mar = SimpleNamespace(
+        push_hash=push_hash,
         entity_type=entity_type,
         source_ref=source_ref,
         canonical=canonical,
@@ -192,6 +200,32 @@ ATTRACTION_EDITORIAL_PAYLOAD = _payload(
     88.0,
 )
 
+# A re-push of an attraction that already reached the API (push_hash) whose editorial columns
+# lost their claim: the API ignores a null on these columns ("never erase what the row has"), so
+# the columns ride listed in `editorial_cleared` (distinct names among the five editorial
+# columns, no value for them in the same payload) and the API zeroes exactly those.
+ATTRACTION_EDITORIAL_CLEARED_PAYLOAD = _payload(
+    "attraction",
+    "tripadvisor:attraction:2400001",
+    {
+        "name": "Santuario de Sao Jose de Anchieta",
+        "category": "Igrejas",
+        "municipio": "Anchieta",
+        "municipio_id": "3200409",
+        "parent_source_ref": "ibge:ES:3200409",
+        "lat": -20.8031,
+        "lon": -40.6525,
+        "editorial": {
+            "curiosities": "Conjunto do seculo XVI ligado ao padre Anchieta, fundador da povoacao.",
+            "how_to_get_there": None,
+            "tips": None,
+        },
+    },
+    "ES",
+    88.0,
+    push_hash="already-pushed",
+)
+
 # The editorial destination outbox (destinations are not in Mar): required keys + only the
 # filled editorial columns — the API upserts by source_ref and an explicit null OVERWRITES.
 DESTINATION_EDITORIAL_PAYLOAD = editorial_destination_payload(
@@ -221,7 +255,7 @@ _API_ATTRACTION_KEYS = {
     "longitude", "address", "instagram", "whatsapp", "telefone", "website", "opening_hours",
     "accessibility", "how_to_get_there", "tips", "safety_alerts", "local_infrastructure",
     "curiosities", "reliability_score", "provenance", "visibility", "published_at",
-    "destino", "place",
+    "destino", "place", "editorial_cleared",
 }
 _API_DESTINO_KEYS = {"source_ref", "source", "tourist_name", "municipio_ibge",
                      "reliability_score", "provenance"}
@@ -322,6 +356,8 @@ def test_push_destination_idempotent_contract():
          ATTRACTION_BULK_PAYLOAD),
         ("a Places-lane attraction Mar push", ATTRACTION_PLACES_PAYLOAD),
         ("an attraction Mar push carrying the editorial columns", ATTRACTION_EDITORIAL_PAYLOAD),
+        ("an attraction Mar push clearing editorial columns",
+         ATTRACTION_EDITORIAL_CLEARED_PAYLOAD),
     ],
 )
 def test_push_attraction_contract(description, payload):
@@ -354,7 +390,7 @@ def test_push_attraction_contract(description, payload):
 @pytest.mark.parametrize(
     "payload",
     [ATTRACTION_PAYLOAD, ATTRACTION_BULK_PAYLOAD, ATTRACTION_PLACES_PAYLOAD,
-     ATTRACTION_EDITORIAL_PAYLOAD],
+     ATTRACTION_EDITORIAL_PAYLOAD, ATTRACTION_EDITORIAL_CLEARED_PAYLOAD],
 )
 def test_every_produced_attraction_key_is_one_the_api_validates(payload):
     assert set(payload) <= _API_ATTRACTION_KEYS
@@ -409,6 +445,13 @@ def test_editorial_payloads_carry_only_filled_stable_columns():
     assert DESTINATION_EDITORIAL_PAYLOAD["source"] == "ibge"
     assert isinstance(DESTINATION_EDITORIAL_PAYLOAD["seasonality"], list)
     assert "safety_alerts" not in DESTINATION_EDITORIAL_PAYLOAD
+
+
+def test_a_cleared_editorial_column_is_listed_never_sent_as_null() -> None:
+    p = ATTRACTION_EDITORIAL_CLEARED_PAYLOAD
+    assert p["editorial_cleared"] == ["how_to_get_there", "tips"]
+    assert not {"how_to_get_there", "tips"} & set(p)  # listed + value in one payload is a 422
+    assert p["curiosities"] and "accessibility" not in p  # filled / never filled
 
 
 def test_lane_shapes_carry_the_contract_fixes():

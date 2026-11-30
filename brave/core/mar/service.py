@@ -538,9 +538,18 @@ def build_push_payload(
     # an attraction with no editorial data keeps today's payload — and push_hash — exactly.
     editorial = canonical.get("editorial")
     if isinstance(editorial, dict):
+        # A column present as None is a tombstone (the resolver: its claim is gone). norteia-api
+        # ignores a null on these columns ("never erase what the row has"), so once the API holds
+        # a copy (push_hash) the tombstone rides in ``editorial_cleared`` instead (the API zeroes
+        # exactly those columns); before that there is nothing to clear and it is omitted.
+        cleared_columns: list[str] = []
         for column in EDITORIAL_ATTRACTION_FIELDS:
             text = editorial.get(column)
             if isinstance(text, str) and text.strip():
                 payload[column] = text
+            elif text is None and column in editorial:
+                cleared_columns.append(column)
+        if cleared_columns and getattr(mar_record, "push_hash", None):
+            payload["editorial_cleared"] = sorted(cleared_columns)
 
     return payload

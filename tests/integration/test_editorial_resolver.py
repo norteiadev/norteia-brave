@@ -332,18 +332,79 @@ def test_a_dlq_record_gets_the_field_too_so_it_travels_when_promoted(session) ->
     assert fresh(session, r).normalized["editorial"] == {"curiosities": "Fato."}
 
 
-def test_editorial_that_no_longer_has_support_is_removed_and_the_change_is_stamped(session) -> None:
+def test_a_column_that_lost_its_claim_becomes_a_tombstone_and_the_change_is_stamped(
+    session,
+) -> None:
     r = rio(session, "ta:1", "Pedra do Frade")
-    c = claim(session, doc(session, "p1"), "curiosities", "Fato.")
+    d = doc(session, "p1")
+    keep = claim(session, d, "curiosities", "Fato.")
+    gone = claim(session, d, "tips", "Dica.")
     resolve_uf(session, UF, today=EARLY)
     fresh(session, r)
     first = r.processed_at
-    session.delete(c)
+    assert r.normalized["editorial"] == {"curiosities": "Fato.", "tips": "Dica."}
+
+    session.delete(gone)
     session.flush()
     resolve_uf(session, UF, today=EARLY)
     fresh(session, r)
-    assert "editorial" not in r.normalized and r.normalized["name"] == "Pedra do Frade"
+    assert r.normalized["editorial"] == {"curiosities": "Fato.", "tips": None}
+    assert r.normalized["name"] == "Pedra do Frade"
     assert r.processed_at > first
+    assert keep.status == "matched"
+
+    stamp = r.processed_at
+    again = resolve_uf(session, UF, today=EARLY)
+    fresh(session, r)
+    assert r.processed_at == stamp and again.attractions_written == 0  # a 2nd run is silent
+    assert r.normalized["editorial"] == {"curiosities": "Fato.", "tips": None}
+
+
+def test_an_attraction_that_lost_every_column_keeps_a_dict_of_nulls(session) -> None:
+    r = rio(session, "ta:1", "Pedra do Frade")
+    d = doc(session, "p1")
+    c1, c2 = claim(session, d, "curiosities", "Fato."), claim(session, d, "tips", "Dica.")
+    resolve_uf(session, UF, today=EARLY)
+    fresh(session, r)
+    first = r.processed_at
+    session.delete(c1)
+    session.delete(c2)
+    session.flush()
+
+    result = resolve_uf(session, UF, today=EARLY)
+    fresh(session, r)
+    assert r.normalized["editorial"] == {"curiosities": None, "tips": None}
+    assert r.processed_at > first and result.attractions_cleared == 1
+
+    stamp = r.processed_at
+    again = resolve_uf(session, UF, today=EARLY)
+    fresh(session, r)
+    assert r.processed_at == stamp and again.attractions_cleared == 0
+
+
+def test_a_column_that_comes_back_replaces_its_tombstone(session) -> None:
+    r = rio(session, "ta:1", "Pedra do Frade")
+    d = doc(session, "p1")
+    c = claim(session, d, "tips", "Dica.")
+    resolve_uf(session, UF, today=EARLY)
+    session.delete(c)
+    session.flush()
+    resolve_uf(session, UF, today=EARLY)
+    assert fresh(session, r).normalized["editorial"] == {"tips": None}
+
+    claim(session, d, "tips", "Dica nova.")
+    resolve_uf(session, UF, today=EARLY)
+    assert fresh(session, r).normalized["editorial"] == {"tips": "Dica nova."}
+
+
+def test_a_column_that_was_never_filled_gets_no_tombstone(session) -> None:
+    with_one = rio(session, "ta:1", "Pedra do Frade")
+    never = rio(session, "ta:2", "Outro Lugar", at=None)
+    claim(session, doc(session, "p1"), "curiosities", "Fato.")
+    resolve_uf(session, UF, today=EARLY)
+    assert fresh(session, with_one).normalized["editorial"] == {"curiosities": "Fato."}
+    assert "editorial" not in fresh(session, never).normalized
+    assert never.processed_at is None
 
 
 def test_records_of_other_ufs_are_never_touched(session) -> None:

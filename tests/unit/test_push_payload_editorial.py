@@ -11,8 +11,9 @@ from brave.core.mar.service import build_push_payload
 BASE = {"name": "Pedra do Frade", "municipio_id": "3205200", "lat": -20.1, "lon": -40.5}
 
 
-def _mar(canonical: dict) -> SimpleNamespace:
+def _mar(canonical: dict, push_hash: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
+        push_hash=push_hash,
         entity_type="attraction",
         source_ref="tripadvisor:attraction:1",
         canonical=canonical,
@@ -35,7 +36,7 @@ def test_filled_editorial_columns_ride_in_the_payload() -> None:
     assert "editorial" not in payload  # the namespace never leaks as a key
 
 
-def test_only_the_filled_columns_are_sent_never_null_or_blank() -> None:
+def test_only_the_filled_columns_are_sent_when_the_api_holds_nothing_yet() -> None:
     payload = build_push_payload(
         _mar(
             {
@@ -52,6 +53,37 @@ def test_only_the_filled_columns_are_sent_never_null_or_blank() -> None:
     )
     assert payload["curiosities"] == "Fato."
     assert not {"tips", "accessibility", "how_to_get_there", "local_infrastructure"} & set(payload)
+
+
+def test_a_tombstone_is_listed_in_editorial_cleared_once_the_api_holds_a_copy() -> None:
+    canonical = {
+        **BASE,
+        "editorial": {
+            "tips": None,
+            "how_to_get_there": None,
+            "curiosities": "Fato.",
+            "accessibility": "",
+            "price": None,  # not a pushed column: never listed
+        },
+    }
+    sent = build_push_payload(_mar(canonical, push_hash="abc"), None)
+    assert sent["editorial_cleared"] == ["how_to_get_there", "tips"]  # sorted
+    assert not {"tips", "how_to_get_there"} & set(sent)  # never an explicit null on the column
+    assert sent["curiosities"] == "Fato."
+    assert "accessibility" not in sent  # blank is not a tombstone
+
+    never_pushed = build_push_payload(_mar(canonical), None)
+    assert "editorial_cleared" not in never_pushed  # nothing on the API to clear
+    assert not {"tips", "how_to_get_there"} & set(never_pushed)
+    assert never_pushed["curiosities"] == "Fato."
+
+
+def test_a_column_with_text_is_never_listed_as_cleared() -> None:
+    editorial = {"tips": "Dica.", "curiosities": None}
+    sent = build_push_payload(_mar({**BASE, "editorial": editorial}, push_hash="abc"), None)
+    assert sent["tips"] == "Dica." and sent["editorial_cleared"] == ["curiosities"]
+    no_tombstone = build_push_payload(_mar({**BASE, "editorial": {"tips": "Dica."}}, "abc"), None)
+    assert "editorial_cleared" not in no_tombstone
 
 
 def test_volatile_or_unknown_editorial_keys_are_never_pushed() -> None:
@@ -74,6 +106,8 @@ def test_an_attraction_without_editorial_has_the_same_payload_and_hash_as_before
         with_empty = build_push_payload(_mar({**BASE, "editorial": empty}), None)
         assert with_empty == without
         assert _digest(with_empty) == _digest(without)
+    with_hash = build_push_payload(_mar(dict(BASE), push_hash="abc"), None)
+    assert with_hash == without  # a pushed attraction with no editorial: still untouched
     assert not {
         "curiosities",
         "tips",

@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from brave.clients.parallel import ParallelSearch
+from brave.core.mar.service import build_push_payload, upsert_mar_snapshot
 from brave.core.models import (
     EditorialClaim,
     EditorialDocument,
@@ -162,6 +163,21 @@ def test_the_blog_and_low_signal_hosts_never_reach_the_prompt() -> None:
 
 
 @pytest.mark.parametrize(
+    "host",
+    [
+        "airial.travel", "audiala.com", "embarca.ai", "wanderlog.com", "evendo.com",
+        "cidadeturismo.com.br", "praia.info", "locaisdobrasil.com.br",
+    ],
+)  # fmt: skip
+def test_ai_generated_guides_and_review_aggregators_never_reach_the_prompt(host) -> None:
+    results = [
+        {"url": GOV, "excerpts": ["ok"]},
+        {"url": f"https://www.{host}/guia/pancas", "excerpts": ["texto"]},
+    ]
+    assert [r["url"] for r in web.usable_results(results)] == [GOV]
+
+
+@pytest.mark.parametrize(
     ("column", "value", "reason"),
     [
         ("tips", "Curto.", "curto"),
@@ -177,6 +193,21 @@ def test_the_blog_and_low_signal_hosts_never_reach_the_prompt() -> None:
 )
 def test_drop_reason(column, value, reason) -> None:
     assert web.drop_reason(column, value, [GOV], "trecho qualquer") == reason
+
+
+@pytest.mark.parametrize(
+    ("sources", "dropped", "text"),
+    [
+        ([GOV, "https://b.gov.br/x"], None, f"{GOV} https://b.gov.br/x"),
+        ([GOV], "enchimento", f"descartado: enchimento | {GOV}"),
+        ([], "sem fonte da busca", "descartado: sem fonte da busca"),
+        ([], None, ""),
+    ],
+)
+def test_evidence_is_written_and_read_back_the_same_way(sources, dropped, text) -> None:
+    assert web.format_evidence(sources, dropped) == text
+    assert web.read_evidence(text) == sources
+    assert web.read_evidence(None) == []
 
 
 # -- the run ------------------------------------------------------------------------------------
@@ -322,10 +353,91 @@ def test_refilter_releases_a_held_column_the_current_filters_pass(session) -> No
     held.status, held.evidence = "held_web", f"descartado: cópia do trecho | {GOV}"
     session.flush()
 
-    assert web.refilter(session, UF) == 1
+    done = web.refilter(session, UF)
+    assert (done.released, done.held) == (1, 0)
     session.expire_all()
     assert session.get(EditorialClaim, held.id).status == "superseded"
     now = claims(session)["how_to_get_there"]
     assert (now.status, now.evidence, now.value) == ("matched", GOV, held.value)
     assert claims(session)["curiosities"].status == "held_web"  # still sem fonte
-    assert web.refilter(session, UF) == 0
+    assert web.refilter(session, UF) == web.RefilterResult()
+
+
+AI_GUIDE = "https://www.airial.travel/pt/brasil/pancas/pedra-do-frade"
+AI_RESULT = {"url": AI_GUIDE, "title": "Airial", "excerpts": ["guia gerado"]}
+
+
+def stored_with_sources(session, sources, *, results):
+    """A filled attraction whose how_to_get_there claim cites ``sources`` (the search that was
+    stored kept ``results``, as it was when the host was still accepted)."""
+    attraction(session)
+    gov = {"url": GOV, "excerpts": [ROUTE]}
+    run(session, LLM(), Search(results=[gov]))
+    c = claims(session)["how_to_get_there"]
+    version = session.get(EditorialDocumentVersion, c.version_id)
+    version.html = json.dumps({"results": [gov, *results]})
+    c.status, c.evidence = "matched", " ".join(sources)
+    session.flush()
+    return c
+
+
+def test_refilter_holds_a_matched_column_whose_only_source_is_an_excluded_host(session) -> None:
+    old = stored_with_sources(session, [AI_GUIDE], results=[AI_RESULT])
+
+    done = web.refilter(session, UF)
+
+    assert (done.released, done.held) == (0, 1)
+    session.expire_all()
+    old = session.get(EditorialClaim, old.id)
+    assert (old.status, old.superseded_from_status) == ("superseded", "matched")
+    assert old.superseded_at is not None
+    now = claims(session)["how_to_get_there"]
+    assert now.status == "held_web"
+    assert now.evidence == f"descartado: sem fonte da busca | {AI_GUIDE}"
+    assert now.value == old.value
+    assert session.get(EditorialClaim, old.id) is not None  # nothing was deleted
+    assert web.refilter(session, UF) == web.RefilterResult()  # idempotent
+
+
+def test_refilter_keeps_a_mixed_column_matched_without_the_excluded_url(session) -> None:
+    old = stored_with_sources(session, [AI_GUIDE, GOV], results=[AI_RESULT])
+
+    done = web.refilter(session, UF)
+
+    assert (done.released, done.held, done.trimmed) == (0, 0, 1)
+    session.expire_all()
+    assert session.get(EditorialClaim, old.id).status == "superseded"
+    now = claims(session)["how_to_get_there"]
+    assert (now.status, now.evidence, now.value) == ("matched", GOV, old.value)
+    assert web.refilter(session, UF) == web.RefilterResult()  # idempotent
+
+
+def test_a_column_held_by_refilter_is_listed_in_editorial_cleared_on_the_push(session) -> None:
+    rio = attraction(session)
+    run(session, LLM(), Search())
+    resolve_uf(session, UF, today=TODAY, sources=["web_parallel"])
+    session.refresh(rio)
+    assert set(rio.normalized["editorial"]) == {"how_to_get_there", "tips"}
+    mar = upsert_mar_snapshot(session, rio)
+    mar.push_hash = "pushed"  # the API already holds the airial text
+    payload = build_push_payload(mar, rio)
+    assert payload["tips"] and payload["how_to_get_there"]
+
+    # the host is excluded later: the stored search only has the AI guide now
+    for c in claims(session).values():
+        if c.status == "matched":
+            c.evidence = AI_GUIDE
+            session.get(EditorialDocumentVersion, c.version_id).html = json.dumps(
+                {"results": [AI_RESULT]}
+            )
+    session.flush()
+    assert web.refilter(session, UF).held == 2
+    resolve_uf(session, UF, today=TODAY, sources=["web_parallel"])
+    session.refresh(rio)
+    assert rio.normalized["editorial"] == {"how_to_get_there": None, "tips": None}
+
+    mar = upsert_mar_snapshot(session, rio)
+    assert mar.superseded_by_id is None and mar.push_hash == "pushed"
+    payload = build_push_payload(mar, rio)
+    assert payload["editorial_cleared"] == ["how_to_get_there", "tips"]
+    assert not {"tips", "how_to_get_there", "curiosities"} & set(payload)
