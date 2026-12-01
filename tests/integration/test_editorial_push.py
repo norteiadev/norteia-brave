@@ -208,13 +208,18 @@ def test_a_row_with_no_column_left_is_never_selected_nor_sent(session) -> None:
     )
 
 
+def push_cleared(session, api):
+    return push_editorial_destinations(session, api, enabled=True, cleared_enabled=True)
+
+
 def test_a_row_of_only_tombstones_already_sent_is_pushed_to_clear_them(session) -> None:
     """After the resolver tombstones every column of a destination the API holds, the push
-    still goes out: its only column is editorial_cleared (never a bare upsert, never a null)."""
+    still goes out once editorial_cleared is on: its only column is editorial_cleared (never a
+    bare upsert, never a null)."""
     row = dest(session, fields={"how_to_get_there": None, "tips": None}, push_hash="old")
     api = FakeApi()
 
-    r = push(session, api)
+    r = push_cleared(session, api)
 
     assert r.pushed == 1
     ((kind, payload),) = api.calls
@@ -225,7 +230,40 @@ def test_a_row_of_only_tombstones_already_sent_is_pushed_to_clear_them(session) 
     assert row.pushed_at is not None and row.push_hash != "old"
 
 
+def test_while_editorial_cleared_is_off_a_tombstone_only_row_waits_and_is_not_picked(
+    session,
+) -> None:
+    """Off (the API does not take the key yet): a row with only tombstones has nothing to send;
+    it stays pending, outside the batch (it never fills the limit), for the day it is on."""
+    waiting = dest(session, fields={"tips": None}, push_hash="old")
+    other = dest(session, ref="ibge:ZZ:9990002", ibge="9990002", fields={"tips": "Leve água."})
+    api = FakeApi()
+
+    r = push_editorial_destinations(session, api, enabled=True, limit=1)
+
+    assert r.pushed == 1 and api.calls[0][1]["source_ref"] == "ibge:ZZ:9990002"
+    assert waiting.pushed_at is None and other.pushed_at is not None
+
+
+def test_turning_editorial_cleared_on_resends_a_row_already_sent_with_a_tombstone(
+    session,
+) -> None:
+    row = dest(session, fields={"tips": None, "pace_profile": "lento"}, push_hash="x")
+    api = FakeApi()
+    push_editorial_destinations(session, api, enabled=True)  # off: sent without the key
+    assert "editorial_cleared" not in api.calls[0][1] and row.pushed_at is not None
+    first = row.push_hash
+
+    assert push_editorial_destinations(session, api, enabled=True).pushed == 0  # nothing new
+
+    r = push_cleared(session, api)  # on: the payload (and its hash) changed -> sent again
+    assert r.pushed == 1 and api.calls[-1][1]["editorial_cleared"] == ["tips"]
+    assert row.push_hash != first
+
+    assert push_cleared(session, api).pushed == 0  # and only once
+
+
 def test_a_row_of_only_tombstones_never_sent_is_not_pushed(session) -> None:
     dest(session, fields={"tips": None})
     api = FakeApi()
-    assert push(session, api).pushed == 0 and api.calls == []
+    assert push_cleared(session, api).pushed == 0 and api.calls == []

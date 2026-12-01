@@ -520,6 +520,12 @@ class AppConfig(BaseSettings):
     # destination editorial columns: while False the rows stay pending, nothing is POSTed.
     # Off by default. Overlay key ``editorial_push_enabled``.
     editorial_push_enabled: bool = False
+    # editorial_destination_cleared_enabled: send a destination's tombstones (columns the API
+    # holds whose claim is gone) in ``editorial_cleared``. OFF until norteia-api's destination
+    # ingest accepts the key (norteia-api#306): today Laravel drops it, so sending it would only
+    # bake it into push_hash. Off, tombstones stay out of the payload AND of its digest; turned
+    # on, the payload changes and every row already sent with a tombstone is sent again.
+    editorial_destination_cleared_enabled: bool = False
 
     # Pinned Anthropic slug of the editorial extraction (Message Batches); defaults to the
     # same Sonnet the copywriter uses. editorial_batch_size caps the posts per batch and

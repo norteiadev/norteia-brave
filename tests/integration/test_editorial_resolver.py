@@ -587,7 +587,7 @@ def test_a_sent_destination_column_that_lost_its_claim_becomes_a_tombstone(sessi
     fresh(session, row)
     assert row.fields == {"tips": "Chegue cedo.", "how_to_get_there": None}
     assert row.pushed_at is None and result.destinations_changed == 1
-    payload = editorial_destination_payload(row)
+    payload = editorial_destination_payload(row, cleared_enabled=True)
     assert (
         payload["editorial_cleared"] == ["how_to_get_there"] and payload["tips"] == "Chegue cedo."
     )
@@ -625,4 +625,5 @@ def test_a_sent_destination_that_lost_every_claim_clears_every_column(session) -
 
     fresh(session, row)
     assert row.fields == {"how_to_get_there": None, "tips": None} and row.pushed_at is None
-    assert editorial_destination_payload(row)["editorial_cleared"] == ["how_to_get_there", "tips"]
+    cleared = editorial_destination_payload(row, cleared_enabled=True)["editorial_cleared"]
+    assert cleared == ["how_to_get_there", "tips"]

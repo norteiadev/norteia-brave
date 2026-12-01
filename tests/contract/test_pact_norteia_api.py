@@ -263,7 +263,8 @@ DESTINATION_EDITORIAL_CLEARED_PAYLOAD = editorial_destination_payload(
             "description": None,
         },
         push_hash="already-pushed",
-    )
+    ),
+    cleared_enabled=True,  # editorial_destination_cleared_enabled: off until norteia-api#306
 )
 
 # Every key norteia-api's IngestAttractionRequest / IngestDestinationRequest validates. A key

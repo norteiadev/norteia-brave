@@ -201,7 +201,9 @@ def republish_pending(session: Session, enqueue: Enqueue) -> int:
     return len(rows)
 
 
-def editorial_destination_payload(row: EditorialDestination) -> dict[str, Any]:
+def editorial_destination_payload(
+    row: EditorialDestination, *, cleared_enabled: bool = False
+) -> dict[str, Any]:
     """The destination upsert body: required keys + ONLY the filled editorial columns.
 
     The API upserts by ``source_ref`` and an explicit null OVERWRITES what it holds, so a
@@ -209,10 +211,11 @@ def editorial_destination_payload(row: EditorialDestination) -> dict[str, Any]:
     source_ref — what the attraction push's ``destino`` block already sends for it.
 
     A column kept as None is a tombstone (the resolver: its claim is gone after the row was
-    sent). Once the API holds a copy (``push_hash``) the tombstones ride in
+    sent). Once the API holds a copy (``push_hash``) and ``cleared_enabled``
+    (editorial_destination_cleared_enabled: off until norteia-api#306) the tombstones ride in
     ``editorial_cleared`` (sorted, only when not empty) so the API zeroes exactly those columns,
-    as the attraction push does; before that there is nothing to clear. The resolver only
-    writes DESTINATION_PUSHED columns into ``fields``.
+    as the attraction push does; off, they stay out of the payload and of its digest. The
+    resolver only writes DESTINATION_PUSHED columns into ``fields``.
     """
     payload: dict[str, Any] = {
         "source_ref": row.source_ref,
@@ -228,7 +231,7 @@ def editorial_destination_payload(row: EditorialDestination) -> dict[str, Any]:
         if isinstance(value, (str, list)) and not "".join(map(str, value)).strip():
             continue
         payload[column] = value
-    if cleared and row.push_hash:
+    if cleared and row.push_hash and cleared_enabled:
         payload["editorial_cleared"] = sorted(cleared)
     return payload
 
@@ -249,6 +252,7 @@ def push_editorial_destinations(
     *,
     enabled: bool,
     limit: int = 100,
+    cleared_enabled: bool = False,
 ) -> DestinationPushes:
     """Send the pending editorial destination rows (``POST /destinations``), oldest first.
 
@@ -256,22 +260,47 @@ def push_editorial_destinations(
     accepted one is only stamped (never re-sent); stamped on a real 2xx only. A permanent 4xx
     is recorded in ``push_error`` and NOT raised (the row waits for a change: the resolver
     clears it); auth/transient 4xx and 5xx propagate so the task retries, like ``publish``.
+
+    ``cleared_enabled`` (editorial_destination_cleared_enabled) sends the tombstones in
+    ``editorial_cleared``. Off, a row with only tombstones has nothing to say: it stays pending
+    and is not picked (it never fills the batch). On, a row already sent whose tombstones were
+    left out (its digest differs once they are in) is sent again, once.
     """
     if not enabled:
         return DestinationPushes(held=True)
-    rows = session.scalars(
-        select(EditorialDestination)
-        .where(
-            EditorialDestination.pushed_at.is_(None),
-            EditorialDestination.push_error.is_(None),
-            EditorialDestination.has_fields(),  # an emptied row has nothing to say
-        )
-        .order_by(EditorialDestination.updated_at)
-        .limit(limit)
-    ).all()
+    rows = list(
+        session.scalars(
+            select(EditorialDestination)
+            .where(
+                EditorialDestination.pushed_at.is_(None),
+                EditorialDestination.push_error.is_(None),
+                # an emptied row has nothing to say; nor one of only tombstones while they are off
+                EditorialDestination.has_fields()
+                if cleared_enabled
+                else EditorialDestination.has_value(),
+            )
+            .order_by(EditorialDestination.updated_at)
+            .limit(limit)
+        ).all()
+    )
+    if cleared_enabled and len(rows) < limit:
+        for sent in session.scalars(
+            select(EditorialDestination)
+            .where(
+                EditorialDestination.pushed_at.isnot(None),
+                EditorialDestination.push_error.is_(None),
+                EditorialDestination.push_hash.isnot(None),
+                EditorialDestination.has_tombstone(),
+            )
+            .order_by(EditorialDestination.updated_at)
+        ):
+            if _digest(editorial_destination_payload(sent, cleared_enabled=True)) != sent.push_hash:
+                rows.append(sent)
+                if len(rows) >= limit:
+                    break
     pushed = unchanged = rejected = not_sent = 0
     for row in rows:
-        payload = editorial_destination_payload(row)
+        payload = editorial_destination_payload(row, cleared_enabled=cleared_enabled)
         columns = set(payload) - {"source_ref", "source", "tourist_name", "municipio_ibge"}
         if not columns:
             continue  # nothing to say: never send a bare upsert
