@@ -227,11 +227,12 @@ _OFFER = (
 
 
 def parse_destino_seed(row: Mapping[str, str]) -> dict[str, Any]:
-    """Destinos_mtur_seed: description, offer_type and the coordinate. The coordinate comes from
+    """Destinos_mtur_seed: the Mtur's text (``mtur_description``: context for the destination
+    copywriter, never pushed), offer_type and the coordinate. The coordinate comes from
     ``geom`` only: the ``latitude``/``longitude`` columns lost their decimal point."""
     out: dict[str, Any] = {}
     if text := _get(row, "descricao"):
-        out["description"] = text
+        out["mtur_description"] = text  # context for copy_destino, never pushed
     category = _fold(_get(row, "categoria_turistica") or "")
     if offer := next((v for k, v in _OFFER if category.startswith(k)), None):
         out["offer_type"] = offer
@@ -241,24 +242,10 @@ def parse_destino_seed(row: Mapping[str, str]) -> dict[str, Any]:
 
 
 def parse_raw(row: Mapping[str, str]) -> dict[str, Any]:
-    """Relatório Mtur RAW: ``how_to_get_there`` and ``connectivity_level`` from fixed templates."""
+    """Relatório Mtur RAW: ``connectivity_level`` from a fixed template. No ``how_to_get_there``:
+    the access answers are self-declared and mostly just "Rodovia" (user decision 2026-12-01);
+    they stay in the stored row, as context for the destination copywriter."""
     out: dict[str, Any] = {}
-    parts: list[str] = []
-    ways = [
-        w.strip()
-        for w in re.split(r"[;\n]", _get(row, "Principal forma de acesso") or "")
-        if w.strip()
-    ]
-    if ways:
-        parts.append(_sentence("Principal forma de acesso", ", ".join(ways)))
-    if transport := _get(row, "Sistema de Transporte"):
-        parts.append(_sentence("Sistema de transporte", re.split(r":| \(", transport)[0]))
-    if state := _get(row, "Situação do acesso"):
-        parts.append(_sentence("Situação do acesso aos atrativos", state))
-    if parts:  # an airport answer alone says nothing about how to get there
-        if airport := _get(row, "Aeroporto"):
-            parts.insert(0, _sentence("Aeroporto no município", airport.lower()))
-        out["how_to_get_there"] = " ".join(parts)
     phone, internet = (
         _get(row, "Qualidade da rede de telefonia"),
         _get(row, "Qualidade do fornecimento de internet"),

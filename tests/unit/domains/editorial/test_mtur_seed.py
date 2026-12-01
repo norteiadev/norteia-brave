@@ -223,9 +223,11 @@ SEED_ROW = {
 }
 
 
-def test_seed_row_gives_description_offer_type_and_the_geom_coordinate() -> None:
+def test_seed_row_gives_the_mtur_description_offer_type_and_the_geom_coordinate() -> None:
+    """The Mtur text is context for the destination copywriter (``mtur_description``), never the
+    ``description`` the API gets (user decision 2026-12-01)."""
     assert m.parse_destino_seed(SEED_ROW) == {
-        "description": "Tendo um grande potencial econômico, se destaca na região.",
+        "mtur_description": "Tendo um grande potencial econômico, se destaca na região.",
         "offer_type": "main",
         "latitude": -9.978684,
         "longitude": -63.056846,
@@ -262,30 +264,21 @@ RAW_ROW = {
 }
 
 
-def test_raw_row_composes_how_to_get_there_and_connectivity_from_fixed_templates() -> None:
-    assert m.parse_raw(RAW_ROW) == {
-        "how_to_get_there": (
-            "Aeroporto no município: sim. Principal forma de acesso: Aeroporto, Rodovia. "
-            "Sistema de transporte: Transporte rodoviário de passageiros. "
-            "Situação do acesso aos atrativos: Boa."
-        ),
-        "connectivity_level": "Telefonia: Regular; Internet: Ótima",
-    }
+def test_raw_row_gives_only_connectivity_never_how_to_get_there() -> None:
+    """The questionnaire's access answers are self-declared and mostly just "Rodovia": no
+    ``how_to_get_there`` comes from them (user decision 2026-12-01)."""
+    assert m.parse_raw(RAW_ROW) == {"connectivity_level": "Telefonia: Regular; Internet: Ótima"}
 
 
 def test_raw_columns_are_matched_by_a_normalised_prefix_and_junk_parts_are_left_out() -> None:
     row = {
         "Aeroporto": "-",
-        "Principal forma de acesso ao(s) destino(s) tu": "Rodovia",  # a truncated header
-        "SITUAÇÃO DO ACESSO aos atrativos turísticos": "-",
-        "Qualidade da rede de telefonia celular": "Boa",
+        "Principal forma de acesso ao(s) destino(s) tu": "Rodovia",
+        "QUALIDADE DA REDE de telefonia celular": "Boa",  # case and accents ignored
         "Qualidade do fornecimento de internet": "",
     }
-    assert m.parse_raw(row) == {
-        "how_to_get_there": "Principal forma de acesso: Rodovia.",
-        "connectivity_level": "Telefonia: Boa",
-    }
-    assert m.parse_raw({"Aeroporto": "Não"}) == {}  # an airport answer alone says nothing on access
+    assert m.parse_raw(row) == {"connectivity_level": "Telefonia: Boa"}
+    assert m.parse_raw({"Aeroporto": "Não", "Qualidade do fornecimento de internet": "-"}) == {}
 
 
 # -- Atividades ------------------------------------------------------------------------------

@@ -328,3 +328,16 @@ def test_the_extraction_tool_cannot_name_a_mtur_column() -> None:
 
     assert not set(MTUR_COLUMNS) & set(COLUMNS)
     assert "latitude" not in wire_rules() and "offer_type" not in wire_rules()
+
+
+def test_the_mtur_description_is_context_never_a_pushed_column() -> None:
+    """The Mtur's own text is stored (context for the destination copywriter) and never reaches
+    the API; ``description`` does, written by ``copy_destino``."""
+    from brave.domains.editorial.schema import COLUMNS
+
+    entities, errors = parse_extraction(
+        {"entities": [_entity("destino", mtur_description="Texto do Mtur.")]}
+    )
+    assert errors == [] and [d.field for d in claim_drafts(entities[0])] == ["mtur_description"]
+    assert "mtur_description" not in DESTINATION_PUSHED and "mtur_description" not in COLUMNS
+    assert "description" in DESTINATION_PUSHED

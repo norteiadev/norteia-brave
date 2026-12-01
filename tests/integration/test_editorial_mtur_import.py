@@ -200,7 +200,7 @@ def test_dry_run_writes_nothing_and_reports_per_file(session, tmp_path) -> None:
     seed = by["Destinos_mtur_seed.xlsx"]
     assert seed.rows == 3
     assert dict(seed.claims) == {
-        "description": 1,
+        "mtur_description": 1,
         "offer_type": 2,
         "latitude": 1,
         "longitude": 1,
@@ -256,7 +256,7 @@ def test_apply_writes_document_version_and_claims_with_the_right_state(session, 
         "Março",
     ]
     assert claims[("atividades-relatorio-atividades-1", "estimated_hotel_capacity")].value == 46
-    assert ("destinos_seed", "description") in claims
+    assert ("destinos_seed", "mtur_description") in claims
     assert len([c for c in mtur_claims(session) if "/destinos_seed/" in c.document_url]) == 5
 
     tips = claims[
@@ -305,7 +305,7 @@ def test_a_changed_row_is_a_new_version_and_the_old_claims_are_superseded_never_
     assert len(old) == 4 and all(
         c.superseded_at and c.superseded_from_status == "matched" for c in old
     )
-    assert {c.field: c.value for c in live}["description"] == "Texto novo."
+    assert {c.field: c.value for c in live}["mtur_description"] == "Texto novo."
     assert {c.version_id for c in live} == {seed.current_version_id}
     assert (
         len(
@@ -361,12 +361,12 @@ def test_the_claims_resolve_into_the_destination_outbox_and_the_mar_attraction(
     resolve_uf(session, UF, today=date(2027, 1, 10), sources=["mtur"])
 
     row = session.get(EditorialDestination, f"ibge:{UF}:{PANCAS}")
+    # no description (the Mtur text is context only) and no how_to_get_there (not from the
+    # questionnaire): user decisions of 2026-12-01
     assert row.fields == {
-        "description": "Município do interior.",
         "offer_type": "main",
         "latitude": -19.2201,
         "longitude": -40.8493,
-        "how_to_get_there": "Aeroporto no município: não. Principal forma de acesso: Rodovia.",
         "connectivity_level": "Telefonia: Boa; Internet: Regular",
         "seasonality": ["Janeiro", "Fevereiro", "Março"],
         "estimated_hotel_capacity": 46,
@@ -495,3 +495,54 @@ def test_a_parser_change_regenerates_the_claims_of_an_unchanged_row(
     assert (docs, versions, claims) == (before[0] + 1, before[1] + 2, before[2] + 6 + 1)
     mtur_seed.import_dir(session, root, apply=True)
     assert counts(session) == (docs, versions, claims)  # the new output is now the baseline
+
+
+def test_reimport_supersedes_the_mtur_how_to_get_there_and_description_of_an_older_import(
+    session, tmp_path, monkeypatch
+) -> None:
+    """An import made before 2026-12-01 wrote ``how_to_get_there`` (RAW) and ``description``
+    (seed). The current parsers' output differs, so the same rows are regenerated: those claims
+    turn ``superseded`` and nothing is deleted."""
+    root = build(tmp_path / "d")
+    raw, seed = mtur_seed.parse_raw, mtur_seed.parse_destino_seed
+
+    def old_raw(row):
+        return {**raw(row), "how_to_get_there": "Principal forma de acesso: Rodovia."}
+
+    def old_seed(row):
+        out = seed(row)
+        if "mtur_description" in out:
+            out["description"] = out.pop("mtur_description")
+        return out
+
+    monkeypatch.setattr(mtur_seed, "parse_raw", old_raw)
+    monkeypatch.setattr(mtur_seed, "parse_destino_seed", old_seed)
+    mtur_seed.import_dir(session, root, apply=True)
+    before = counts(session)
+    monkeypatch.undo()
+
+    mtur_seed.import_dir(session, root, apply=True)
+
+    old = session.scalars(
+        select(EditorialClaim).where(
+            EditorialClaim.source == "mtur",
+            EditorialClaim.field.in_(["how_to_get_there", "description"]),
+            EditorialClaim.entity_kind == "destino",
+        )
+    ).all()
+    assert {c.field for c in old} == {"how_to_get_there", "description"}
+    assert {c.status for c in old} == {"superseded"}
+    live = session.scalars(
+        select(EditorialClaim.field).where(
+            EditorialClaim.document_url == f"mtur://destinos_seed/{PANCAS}",
+            EditorialClaim.status != "superseded",
+        )
+    ).all()
+    assert "mtur_description" in live and "description" not in live
+    docs, versions, claims = counts(session)
+    assert docs == before[0] and versions > before[1] and claims > before[2]  # nothing deleted
+
+    resolve_uf(session, UF, today=date(2027, 1, 10), sources=["mtur"])
+    fields = session.get(EditorialDestination, f"ibge:{UF}:{PANCAS}").fields
+    assert "how_to_get_there" not in fields and "description" not in fields
+    assert "mtur_description" not in fields

@@ -67,7 +67,9 @@ class DestinoFields(BaseModel):
     connectivity_level: Fact[_short(50)] | None = None
     # Filled only by the ``mtur`` source (mtur_seed.py), never by the extraction model: see
     # ``MTUR_ONLY`` — the API's own limits and enum, so a bad value is dropped here.
-    description: Fact[Text] | None = None
+    description: Fact[Text] | None = None  # pushed; written by the copy_destino source
+    # The Mtur's own text: context for the destination copywriter, NEVER pushed (CONTEXT_ONLY).
+    mtur_description: Fact[Text] | None = None
     offer_type: Fact[Literal["main", "complementary", "support"]] | None = None
     latitude: Fact[Latitude] | None = None
     longitude: Fact[Longitude] | None = None
@@ -179,12 +181,21 @@ VOLATILE_FIELDS = frozenset(
 # Destination columns only the ``mtur`` source writes (spreadsheets). Not offered to the
 # extraction model (``COLUMNS``): a blog post must not fill a coordinate or a description.
 MTUR_ONLY = frozenset(
-    {"description", "offer_type", "latitude", "longitude", "estimated_hotel_capacity"}
+    {
+        "description",
+        "mtur_description",
+        "offer_type",
+        "latitude",
+        "longitude",
+        "estimated_hotel_capacity",
+    }
 )
+# Stored as claims, never sent to the API: material for a writer, not a column of it.
+CONTEXT_ONLY = frozenset({"mtur_description"})
 # Stored, pushed: every stable attraction column, and every stable destination column.
 ATTRACTION_PUSHED: tuple[str, ...] = EDITORIAL_ATTRACTION_FIELDS
 DESTINATION_PUSHED: tuple[str, ...] = tuple(
-    f for f in DestinoFields.model_fields if f not in VOLATILE_FIELDS
+    f for f in DestinoFields.model_fields if f not in VOLATILE_FIELDS | CONTEXT_ONLY
 )
 
 
