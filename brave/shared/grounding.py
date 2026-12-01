@@ -191,19 +191,6 @@ def groundedness_ratio(texto: str, contexto: str) -> float:
     return ok / tot if tot else 1.0
 
 
-if __name__ == "__main__":  # pragma: no cover — ponytail runnable check
-    assert termos_identificadores("Praia Da Costa") == ["costa"]
-    assert not menciona("As praias de Vila Velha atraem visitantes.", "Praia Da Costa")
-    assert menciona("O calçadão da Praia da Costa em Vila Velha", "Praia Da Costa")
-    assert termos_identificadores("Centro Histórico") == ["centro historico"]
-    assert termos_identificadores("Figueira Da Esquina 🌳❤️") == ["figueira", "esquina"]
-    assert groundedness_ratio("um lugar bonito", "x") == 1.0
-    assert menciona_municipio("Turismo em Ubá, MG", "Ubá")
-    assert not menciona_municipio("Viagem para Cuba", "Ubá")
-    assert menciona_municipio("qualquer coisa", "")
-    print("grounding self-check ok")
-
-
 def strip_dashes(text: str) -> str:
     """Remove em-dash / en-dash the model may emit despite the prompt.
 
@@ -216,3 +203,16 @@ def strip_dashes(text: str) -> str:
     while "  " in out:
         out = out.replace("  ", " ")
     return out.strip()
+
+
+if __name__ == "__main__":  # pragma: no cover — ponytail runnable check
+    assert termos_identificadores("Praia Da Costa") == ["costa"]
+    assert not menciona("As praias de Vila Velha atraem visitantes.", "Praia Da Costa")
+    assert menciona("O calçadão da Praia da Costa em Vila Velha", "Praia Da Costa")
+    assert termos_identificadores("Centro Histórico") == ["centro historico"]
+    assert termos_identificadores("Figueira Da Esquina 🌳❤️") == ["figueira", "esquina"]
+    assert groundedness_ratio("um lugar bonito", "x") == 1.0
+    assert menciona_municipio("Turismo em Ubá, MG", "Ubá")
+    assert not menciona_municipio("Viagem para Cuba", "Ubá")
+    assert menciona_municipio("qualquer coisa", "")
+    print("grounding self-check ok")
