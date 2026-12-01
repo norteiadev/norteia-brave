@@ -84,6 +84,55 @@ def test_members_under_the_cap_one_by_one_but_over_200_mb_together_are_refused(t
         m.read_rows(forged)
 
 
+def test_a_wrong_dimension_tag_does_not_truncate_the_columns_or_the_rows(tmp_path) -> None:
+    """read_only openpyxl trusts the sheet's <dimension>; a file declaring A1:A1 must still be
+    read whole."""
+    import re
+
+    p = write_xlsx(
+        tmp_path / "a.xlsx", {"S": [["A", "B", "C"], ["a1", "b1", "c1"], ["a2", "b2", "c2"]]}
+    )
+    with zipfile.ZipFile(p) as zf:
+        sheet = zf.read("xl/worksheets/sheet1.xml")
+    assert b"<dimension" in sheet
+    forged = tmp_path / "dim.xlsx"
+    _rewrite(
+        p,
+        forged,
+        "xl/worksheets/sheet1.xml",
+        re.sub(rb'<dimension ref="[^"]*"', b'<dimension ref="A1:A1"', sheet),
+    )
+    assert m.read_rows(forged) == [
+        {"A": "a1", "B": "b1", "C": "c1"},
+        {"A": "a2", "B": "b2", "C": "c2"},
+    ]
+
+
+def test_a_row_index_far_down_the_sheet_fails_fast_instead_of_iterating_the_gap(tmp_path) -> None:
+    """read_only openpyxl yields one empty row per missing index: r=1e9 would be a billion."""
+    import time
+
+    p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    sheet = (
+        f'<worksheet xmlns="{ns}"><sheetData>'
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c></row>'
+        '<row r="1000000000"><c r="A1000000000" t="inlineStr"><is><t>x</t></is></c></row>'
+        "</sheetData></worksheet>"
+    ).encode()
+    far = tmp_path / "far.xlsx"
+    _rewrite(p, far, "xl/worksheets/sheet1.xml", sheet)
+    began = time.monotonic()
+    with pytest.raises(m.SeedFileError, match="rows"):
+        m.read_rows(far)
+    assert time.monotonic() - began < 10
+
+
+def test_a_header_of_blanks_only_gives_no_rows(tmp_path) -> None:
+    p = write_xlsx(tmp_path / "a.xlsx", {"S": [["   ", "  "], ["x", "y"]]})
+    assert m.read_rows(p) == []
+
+
 def test_rows_with_only_a_far_column_cost_no_memory_and_cells_past_the_header_are_dropped(
     tmp_path,
 ) -> None:

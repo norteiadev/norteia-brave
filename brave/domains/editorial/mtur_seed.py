@@ -52,12 +52,19 @@ class SeedFileError(ValueError):
 # The spreadsheets are untrusted, so the zip is checked BEFORE openpyxl opens it: every member
 # stored or deflate (``zipfile`` reads deflate in bounded chunks up to the declared size, but
 # inflates a bzip2 / LZMA block whole, with no bound), each declaring at most 50 MB uncompressed
-# (openpyxl parses sharedStrings whole) and the whole archive at most 200 MB. Data rows are read
-# only as wide as the header, so a cell far to the right never widens a row.
+# (openpyxl parses sharedStrings whole) and the whole archive at most 200 MB. The sheet's own
+# <dimension> is ignored (read_only openpyxl trusts it: a wrong one truncates rows or columns);
+# data rows are read only as wide as the header, so a cell far to the right never widens a row,
+# and at most Excel's row count is iterated (read_only yields one empty row per missing index).
 MAX_MEMBER_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
+MAX_ROWS = 1_048_576  # Excel's last row
 HEADER_SEARCH_ROWS = 50  # the header is near the top (row 4 at most in the Atividades files)
 _SAFE_COMPRESSION = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+
+
+def _unreadable(path: Path, exc: BaseException) -> SeedFileError:
+    return SeedFileError(f"{path.name}: not a readable xlsx ({exc})")
 
 
 def _check_zip(path: Path) -> None:
@@ -65,7 +72,7 @@ def _check_zip(path: Path) -> None:
         with zipfile.ZipFile(path) as zf:
             members = zf.infolist()
     except (zipfile.BadZipFile, OSError) as exc:
-        raise SeedFileError(f"{path.name}: not a readable xlsx ({exc})") from exc
+        raise _unreadable(path, exc) from exc
     total = 0
     for info in members:
         if info.compress_type not in _SAFE_COMPRESSION:
@@ -103,11 +110,12 @@ def read_rows(
             warnings.simplefilter("ignore", UserWarning)
             wb = load_workbook(path, read_only=True, data_only=True)
     except Exception as exc:  # noqa: BLE001 — an untrusted file may fail in any way
-        raise SeedFileError(f"{path.name}: not a readable xlsx ({exc})") from exc
+        raise _unreadable(path, exc) from exc
     try:
         if sheet is not None and sheet not in wb.sheetnames:
             raise SeedFileError(f"{path.name}: sheet {sheet!r} not found (have: {wb.sheetnames})")
         ws = wb[sheet] if sheet is not None else wb.worksheets[0]
+        ws.reset_dimensions()  # read_only: a ReadOnlyWorksheet
         start, header = None, []
         for i, values in enumerate(ws.iter_rows(max_row=HEADER_SEARCH_ROWS, values_only=True), 1):
             cells = [_cell(v) for v in values]
@@ -120,9 +128,14 @@ def read_rows(
         for i, text in enumerate(header):
             if (h := text.strip()) and h not in columns:
                 columns[h] = i
+        if not columns:
+            return []  # a header of blanks: nothing to read
         width = max(columns.values()) + 1
         out: list[dict[str, str]] = []
-        for values in ws.iter_rows(min_row=start + 1, max_col=width, values_only=True):
+        rows = ws.iter_rows(min_row=start + 1, max_col=width, values_only=True)
+        for n, values in enumerate(rows, start + 1):
+            if n > MAX_ROWS:
+                raise SeedFileError(f"{path.name}: more than {MAX_ROWS} rows")
             row = {
                 h: _plain(_cell(values[i] if i < len(values) else None)) for h, i in columns.items()
             }
@@ -132,7 +145,7 @@ def read_rows(
     except SeedFileError:
         raise
     except Exception as exc:  # noqa: BLE001 — an untrusted file may fail in any way
-        raise SeedFileError(f"{path.name}: not a readable xlsx ({exc})") from exc
+        raise _unreadable(path, exc) from exc
     finally:
         wb.close()
 
