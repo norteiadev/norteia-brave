@@ -21,7 +21,7 @@ import asyncio
 import sys
 from typing import Any
 
-from brave.clients.factory import clients_for
+from brave.clients.factory import Clients, clients_for
 from brave.clients.llm import gemini_is_priced
 from brave.config.settings import AppConfig
 from brave.domains.editorial.destino_copy import LANE, fill, pending_destinos
@@ -32,6 +32,16 @@ SHOWN_CONTEXTS = 3  # full contexts printed; the rest one line each
 
 def _effective_config(session: Any) -> AppConfig:
     return _load_config(session)
+
+
+def _missing_key(cfg: AppConfig, model: str) -> str | None:
+    """Why the paid clients cannot run, checked before any call (the atrativo cascade's
+    factory.check_search does the same): the writer's key and Parallel's key and mode."""
+    if model.startswith("gemini-") and not cfg.llm.gemini_api_key:
+        return f"model {model!r} needs BRAVE_LLM_GEMINI_API_KEY"
+    if "/" in model and not cfg.llm.openrouter_api_key:
+        return f"model {model!r} needs BRAVE_LLM_OPENROUTER_API_KEY"
+    return Clients(cfg).check_parallel()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             if model.startswith("gemini-") and not gemini_is_priced(model):
                 print(f"no Gemini price for {model!r}: refusing to spend", file=sys.stderr)
+                return 2
+            if (reason := _missing_key(cfg, model)) is not None:
+                print(f"--apply refused before any paid call: {reason}", file=sys.stderr)
                 return 2
         targets = pending_destinos(session, uf, limit=args.limit)
         usd = len(targets) * cfg.destino_copy_est_usd_per_entity

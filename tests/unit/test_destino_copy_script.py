@@ -84,3 +84,22 @@ def test_apply_refuses_an_unpriced_model(lane, monkeypatch, capsys) -> None:
     )
     assert cli.main(["--uf", "ES", "--apply"]) == 2
     assert "no Gemini price" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("gemini", "parallel", "missing"),
+    [("", "test-parallel", "BRAVE_LLM_GEMINI_API_KEY"), ("test-gemini", "", "PARALLEL_API_KEY")],
+)
+def test_apply_refuses_a_missing_key_before_any_paid_call(
+    lane, monkeypatch, capsys, gemini, parallel, missing
+) -> None:
+    """Like the atrativo cascade (factory.check_search): a missing key is a clear error and not
+    one search is paid (clients_for / fill would raise in this fixture)."""
+    from brave.config.settings import LLMConfig
+
+    cfg = AppConfig(
+        run_real_externals=True, llm=LLMConfig(gemini_api_key=gemini), parallel_api_key=parallel
+    )
+    monkeypatch.setattr(cli, "_effective_config", lambda s: cfg)
+    assert cli.main(["--uf", "ES", "--apply"]) == 2
+    assert missing in capsys.readouterr().err

@@ -429,7 +429,12 @@ def test_the_script_apply_writes_only_copy_destino_rows_never_the_destination_ou
 
     seed(session)
     monkeypatch.setattr(cli, "_get_session", lambda: (session, None))
-    monkeypatch.setattr(cli, "_effective_config", lambda s: AppConfig(run_real_externals=True))
+    from brave.config.settings import LLMConfig
+
+    cfg = AppConfig(
+        run_real_externals=True, llm=LLMConfig(gemini_api_key="k"), parallel_api_key="k"
+    )
+    monkeypatch.setattr(cli, "_effective_config", lambda s: cfg)
     monkeypatch.setattr(cli, "clients_for", lambda cfg: Bag())
 
     assert cli.main(["--uf", UF, "--apply"]) == 0
