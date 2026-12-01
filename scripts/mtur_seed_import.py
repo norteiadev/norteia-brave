@@ -5,9 +5,10 @@ under <dir> and stores each row as an ``editorial_documents`` row (url ``mtur://
 with its version and claims. Idempotent: a second run on the same files writes nothing; a changed row
 is a new version and its old claims are superseded; nothing is deleted. The files are only read.
 
-Dry run unless --apply (a dry run only reads the database, then prints what would be written).
+Dry run unless --apply (a dry run only reads the database, then prints what would be written);
+--dry-run says so explicitly, and --dry-run with --apply is an error.
 
-    python scripts/mtur_seed_import.py "<dir>" [--apply]
+    python scripts/mtur_seed_import.py "<dir>" [--dry-run | --apply]
 
 ``--apply`` needs the user's authorisation (docs/agents/pipeline.md); after it, run
 ``editorial_resolve`` for the UFs so the claims reach the outbox.
@@ -26,7 +27,9 @@ from brave.tasks.pipeline import _get_session
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--apply", action="store_true", help="write (default: dry run)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="only report (the default)")
+    mode.add_argument("--apply", action="store_true", help="write")
     args = parser.parse_args(argv)
     if not args.directory.is_dir():
         print(f"not a directory: {args.directory}", file=sys.stderr)
