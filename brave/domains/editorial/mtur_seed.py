@@ -615,7 +615,15 @@ def _entries(spec: Spec, path: Path, munis: Municipios, report: FileReport) -> I
             continue
         seen.add(url)
         body = json.dumps(row, ensure_ascii=False, sort_keys=True)
-        yield _Entry(url, who, drafts, body, hashlib.sha256(body.encode()).hexdigest())
+        # What decides "unchanged": the row AND what the parser made of it (who it is about, the
+        # claims). A parser fix that changes the output regenerates the claims of an unchanged row,
+        # with no version constant to remember to bump; a change with no effect writes nothing.
+        output = json.dumps(
+            [body, [who.ibge, who.municipio, who.uf, who.name],
+             [[d.field, d.value, d.stability, d.evidence] for d in drafts]],
+            ensure_ascii=False,
+        )  # fmt: skip
+        yield _Entry(url, who, drafts, body, hashlib.sha256(output.encode()).hexdigest())
 
 
 def _write(session: Session, spec: Spec, entry: _Entry, published: date, exists: bool) -> None:
@@ -681,8 +689,9 @@ def import_dir(session: Session, root: Path, *, apply: bool = False) -> list[Fil
     """Read every known spreadsheet under ``root``; with ``apply`` write documents, versions and
     claims of the source ``mtur`` (the caller commits), else only report what would be written.
 
-    Idempotent: a row whose content hash equals its document's is left alone; a changed row is a
-    new version and its previous claims turn ``superseded``; a row that left the file has its
+    Idempotent: a row whose hash (the row + what the parser made of it) equals its document's and
+    that still has live claims is left alone; a changed row, a changed parser output, or a retired
+    row that came back is a new version and its previous claims turn ``superseded``; a row that left the file has its
     claims superseded (document and versions stay). The files are only read, never executed."""
     munis = Municipios.load(session)
     known = dict(
@@ -691,6 +700,15 @@ def import_dir(session: Session, root: Path, *, apply: bool = False) -> list[Fil
                 EditorialDocument.source == SOURCE
             )
         ).all()
+    )
+    # documents with at least one live claim: a retired row that comes back unchanged has none,
+    # and must get its claims again
+    live = set(
+        session.scalars(
+            select(EditorialClaim.document_url)
+            .where(EditorialClaim.source == SOURCE, EditorialClaim.status != "superseded")
+            .distinct()
+        )
     )
     reports: list[FileReport] = []
     for path in sorted(root.rglob("*.xlsx")):
@@ -709,7 +727,7 @@ def import_dir(session: Session, root: Path, *, apply: bool = False) -> list[Fil
                     report.claims[d.field] += 1
                 if entry.url not in known:
                     report.new += 1
-                elif known[entry.url] != entry.digest:
+                elif known[entry.url] != entry.digest or entry.url not in live:
                     report.changed += 1
                 else:
                     report.unchanged += 1
@@ -717,6 +735,7 @@ def import_dir(session: Session, root: Path, *, apply: bool = False) -> list[Fil
                 if apply:
                     _write(session, spec, entry, published, entry.url in known)
                     known[entry.url] = entry.digest
+                    live.add(entry.url)
         except SeedFileError as exc:
             report.skipped[f"arquivo ilegível: {exc}"] += 1
             continue
@@ -724,19 +743,11 @@ def import_dir(session: Session, root: Path, *, apply: bool = False) -> list[Fil
             continue  # an empty read is no proof the rows left: never retire on it
         prefix = f"{URL_PREFIX}{spec.slug}/"
         gone = [u for u in known if u.startswith(prefix) and u not in seen]
-        if gone:
-            live = set(
-                session.scalars(
-                    select(EditorialClaim.document_url)
-                    .where(
-                        EditorialClaim.document_url.in_(gone), EditorialClaim.status != "superseded"
-                    )
-                    .distinct()
-                )
-            )
-            report.retired = len(live)
-            if apply and live:
-                _supersede(session, sorted(live), datetime.now(UTC))
+        retiring = sorted(u for u in gone if u in live)
+        report.retired = len(retiring)
+        if apply and retiring:
+            _supersede(session, retiring, datetime.now(UTC))
+            live.difference_update(retiring)
     if apply:
         session.flush()
     return reports

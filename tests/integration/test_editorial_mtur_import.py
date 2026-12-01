@@ -429,3 +429,69 @@ def test_values_outside_the_api_limits_are_counted_per_column_and_a_row_is_skipp
     assert (
         "values outside the API limits: {'how_to_get_there': 2, 'local_infrastructure': 2}" in text
     )
+
+
+def test_a_retired_row_that_comes_back_unchanged_gets_live_claims_again(session, tmp_path) -> None:
+    full = build(tmp_path / "a")
+    mtur_seed.import_dir(session, full, apply=True)
+    without = tmp_path / "b"
+    build(without)
+    write_xlsx(
+        without / "Victor" / "Municipios 1 - 25.xlsx",
+        {"Sheet1": [VICTOR_HEAD, ["Gruta Azul", "Por trilha.", "", "", "", "Pancas", UF, PANCAS]]},
+    )
+    mtur_seed.import_dir(session, without, apply=True)  # Pedra do Frade retired
+    url = f"mtur://victor-municipios-1-25/{PANCAS}/pedra-do-frade"
+
+    def live():
+        return session.scalars(
+            select(EditorialClaim.field).where(
+                EditorialClaim.document_url == url, EditorialClaim.status != "superseded"
+            )
+        ).all()
+
+    assert live() == []
+
+    reports = mtur_seed.import_dir(session, full, apply=True)  # the same row is back
+    victor = next(r for r in reports if r.name == "Municipios 1 - 25.xlsx")
+    assert victor.changed == 1 and victor.retired == 1  # Pedra back, Gruta Azul retired now
+    assert sorted(live()) == ["free_entry", "how_to_get_there", "local_infrastructure",
+                              "opening_hours", "price"]  # fmt: skip
+
+    again = counts(session)
+    mtur_seed.import_dir(session, full, apply=True)
+    assert counts(session) == again  # and a further identical run writes nothing
+
+
+def test_a_parser_change_regenerates_the_claims_of_an_unchanged_row(
+    session, tmp_path, monkeypatch
+) -> None:
+    root = build(tmp_path / "d")
+    mtur_seed.import_dir(session, root, apply=True)
+    before = counts(session)
+
+    fixed = mtur_seed.parse_victor
+    monkeypatch.setattr(
+        mtur_seed, "parse_victor", lambda row: {**fixed(row), "tips": "Leve protetor solar."}
+    )
+    reports = mtur_seed.import_dir(session, root, apply=True)
+
+    victor = next(r for r in reports if r.name == "Municipios 1 - 25.xlsx")
+    # Pedra do Frade: same row, new output -> new version; Gruta Azul (all junk before) now has
+    # a column -> a new document; every other file is untouched
+    assert (victor.changed, victor.new) == (1, 1) and all(
+        r.changed == r.new == 0 for r in reports if r.name != "Municipios 1 - 25.xlsx"
+    )
+    url = f"mtur://victor-municipios-1-25/{PANCAS}/pedra-do-frade"
+    tips = session.scalars(
+        select(EditorialClaim.value).where(
+            EditorialClaim.document_url == url,
+            EditorialClaim.field == "tips",
+            EditorialClaim.status != "superseded",
+        )
+    ).all()
+    assert tips == ["Leve protetor solar."]
+    docs, versions, claims = counts(session)
+    assert (docs, versions, claims) == (before[0] + 1, before[1] + 2, before[2] + 6 + 1)
+    mtur_seed.import_dir(session, root, apply=True)
+    assert counts(session) == (docs, versions, claims)  # the new output is now the baseline
