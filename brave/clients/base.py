@@ -280,7 +280,11 @@ class TripAdvisorClientProtocol(Protocol):
         ...
 
     def fetch_attractions_paginated_gql(
-        self, geo_id: int, start_page: int = 1, max_pages: int = 334
+        self,
+        geo_id: int,
+        start_page: int = 1,
+        max_pages: int = 334,
+        category: str | None = None,
     ) -> AsyncIterator[tuple[int, list[dict[str, Any]]]]:
         """Stream AttractionsFusion attractions page-by-page over GraphQL.
 

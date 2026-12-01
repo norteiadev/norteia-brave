@@ -165,16 +165,35 @@ def mark_done(redis: Any) -> None:
 _UF_PAGES_KEY = "brave:ta:sweep:uf_pages"  # per-UF sweep: field UF → "page/total"
 
 
-def record_uf_page(redis: Any, uf: str, page: int, pages_total: int | None) -> None:
-    """Per-UF sweep cursor for the monitor ("81/134"; total "?" until TA reports it)."""
-    redis.hset(_UF_PAGES_KEY, uf, f"{page}/{pages_total or '?'}")
+def record_uf_page(
+    redis: Any, uf: str, page: int, pages_total: int | None, category: str | None = None
+) -> None:
+    """Per-UF sweep cursor for the monitor ("81/134"; total "?" until TA reports it).
+
+    A UF listed per category (#151) prefixes the category code: "c47:12/71".
+    """
+    prefix = f"c{category}:" if category else ""
+    redis.hset(_UF_PAGES_KEY, uf, f"{prefix}{page}/{pages_total or '?'}")
     redis.expire(_UF_PAGES_KEY, 7 * 86400)
+
+
+def _uf_cursor(redis: Any, uf: str) -> tuple[str | None, str]:
+    raw = _decode(redis.hget(_UF_PAGES_KEY, uf))
+    if raw.startswith("c") and ":" in raw:
+        cat, raw = raw[1:].split(":", 1)
+        return (cat if cat.isdigit() else None), raw
+    return None, raw
 
 
 def get_uf_resume_page(redis: Any, uf: str) -> int | None:
     """The page an unfinished per-UF sweep was on (its committed cards skip as synced)."""
-    page = _decode(redis.hget(_UF_PAGES_KEY, uf)).split("/")[0]
+    page = _uf_cursor(redis, uf)[1].split("/")[0]
     return int(page) if page.isdigit() and int(page) > 1 else None
+
+
+def get_uf_resume_category(redis: Any, uf: str) -> str | None:
+    """The category an unfinished per-category UF sweep was on (#151); None = unfiltered."""
+    return _uf_cursor(redis, uf)[0]
 
 
 def clear_uf_page(redis: Any, uf: str) -> None:

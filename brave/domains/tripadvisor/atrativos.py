@@ -38,6 +38,7 @@ import asyncio
 import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -347,6 +348,46 @@ class TripAdvisorAtrativosIngest:
         self._pages_blocked_at: float | None = None
         self._redis: Any = None
 
+    async def _listing(
+        self, geo_id: int, start_page: int, start_category: str | None
+    ) -> AsyncIterator[tuple[str | None, int, list[dict]]]:
+        """The UF's listing as ``(category, offset, cards)``.
+
+        TA serves at most 10000 results per listing (#151). When the unfiltered page 1
+        reports that cap, the UF is listed per attraction category instead (none comes
+        near the cap); cards repeated across categories skip as synced. A continuation in
+        category mode re-reads page 1 only to learn the category codes.
+        """
+        client = self._client
+        capped = getattr(client, "capped_categories", {})
+        if start_category is None:
+            async for offset, cards in client.fetch_attractions_paginated_gql(
+                geo_id, start_page=start_page
+            ):
+                yield None, offset, cards
+                if capped.get(geo_id):
+                    break
+            start_page = 1
+        else:
+            async for _ in client.fetch_attractions_paginated_gql(geo_id, max_pages=1):
+                pass
+            if not capped.get(geo_id):
+                # No longer capped: the whole unfiltered listing, from the top.
+                async for offset, cards in client.fetch_attractions_paginated_gql(geo_id):
+                    yield None, offset, cards
+                return
+        categories = capped.get(geo_id) or []
+        if start_category in categories:
+            categories = categories[categories.index(start_category) :]
+        elif start_category is not None:
+            start_page = 1  # the code left TA's list: walk every category from page 1
+        for i, category in enumerate(categories):
+            logger.info("ta_atrativos_category", geo_id=geo_id, category=category)
+            async for offset, cards in client.fetch_attractions_paginated_gql(
+                geo_id, start_page=start_page if i == 0 else 1, category=category
+            ):
+                yield category, offset, cards
+
     async def produce(
         self,
         uf: str,
@@ -356,6 +397,7 @@ class TripAdvisorAtrativosIngest:
         redis: Any | None = None,
         max_per_uf: int | None = None,
         start_page: int = 1,
+        start_category: str | None = None,
     ) -> list[str]:
         """Ingest one full UF sweep for TripAdvisor attractions.
 
@@ -390,6 +432,9 @@ class TripAdvisorAtrativosIngest:
             start_page:     1-based listing page to start at. A time-budget continuation
                             passes ``self.resume_page`` (the page in flight when it was cut;
                             its committed cards are skipped as synced).
+            start_category: Category the continuation resumes in (``self.resume_category``)
+                            when the UF hit TA's 10000-result cap and is listed per category
+                            (#151); ``None`` = the unfiltered listing.
 
         Returns:
             The RioRecord ids (str) of every atrativo successfully ingested into Rio
@@ -417,17 +462,18 @@ class TripAdvisorAtrativosIngest:
         hybrid = run_rio and getattr(self._places_agent, "prefetches", False) is True
 
         self.resume_page = start_page
+        self.resume_category = start_category
         self.halted = False  # a pause/off/stop cut the sweep: its page cursor must survive
-        async for _offset, cards in self._client.fetch_attractions_paginated_gql(
-            geo_id, start_page=start_page
-        ):
+        async for category, _offset, cards in self._listing(geo_id, start_page, start_category):
             self.resume_page = _offset // 30 + 1
+            self.resume_category = category
             if redis is not None:
                 sweep_progress.record_uf_page(
                     redis,
                     uf,
                     self.resume_page,
                     getattr(self._client, "listing_pages", {}).get(geo_id),
+                    category,
                 )
             # Mid-sweep pause/off/stop: this producer was fanned out per UF and keeps
             # paginating after the orchestrator's dispatch loop broke. Poll the engine
