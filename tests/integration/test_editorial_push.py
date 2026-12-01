@@ -206,3 +206,26 @@ def test_a_row_with_no_column_left_is_never_selected_nor_sent(session) -> None:
         )
         == 0
     )
+
+
+def test_a_row_of_only_tombstones_already_sent_is_pushed_to_clear_them(session) -> None:
+    """After the resolver tombstones every column of a destination the API holds, the push
+    still goes out: its only column is editorial_cleared (never a bare upsert, never a null)."""
+    row = dest(session, fields={"how_to_get_there": None, "tips": None}, push_hash="old")
+    api = FakeApi()
+
+    r = push(session, api)
+
+    assert r.pushed == 1
+    ((kind, payload),) = api.calls
+    assert kind == "destination" and payload == {
+        "source_ref": REF, "source": "ibge", "tourist_name": "Pancas", "municipio_ibge": "9990001",
+        "editorial_cleared": ["how_to_get_there", "tips"],
+    }  # fmt: skip
+    assert row.pushed_at is not None and row.push_hash != "old"
+
+
+def test_a_row_of_only_tombstones_never_sent_is_not_pushed(session) -> None:
+    dest(session, fields={"tips": None})
+    api = FakeApi()
+    assert push(session, api).pushed == 0 and api.calls == []

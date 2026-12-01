@@ -166,6 +166,17 @@ def _newest(claims: list[EditorialClaim], *, by_source: bool = False) -> dict[st
     return {f: v for f, (_, v) in best.items()}
 
 
+def _with_tombstones(fields: dict[str, Any], row: EditorialDestination | None) -> dict[str, Any]:
+    """``fields`` plus, for a row the API already holds (``push_hash``), every pushed column it
+    had that ``fields`` lost, as None: a tombstone, which the destination payload lists in
+    ``editorial_cleared`` (the API ignores a null). A row never sent just drops the column.
+    Old tombstones are kept (idempotent); only DESTINATION_PUSHED columns."""
+    if row is None or not row.push_hash:
+        return fields
+    gone = {c: None for c in (row.fields or {}) if c not in fields and c in DESTINATION_PUSHED}
+    return {**fields, **gone}
+
+
 def _usable(value: Any) -> bool:
     return bool(value.strip()) if isinstance(value, str) else bool(value)
 
@@ -290,10 +301,11 @@ def resolve_uf(
         return min(counter, key=lambda v: (-counter[v], v)) if counter else None
 
     for ibge, claims in by_ibge.items():
-        fields = _newest(claims, by_source=True)  # destinations: Mtur is the official source
+        fields = _newest(claims, by_source=True)  # copy_destino > mtur > the rest
         source_ref = top(parents.get(ibge)) or f"ibge:{uf}:{ibge}"
         tourist_name = top(names.get(ibge)) or nome_of.get(ibge, "")
         row = session.get(EditorialDestination, source_ref)
+        fields = _with_tombstones(fields, row)
         if row is None:
             session.add(
                 EditorialDestination(
@@ -326,8 +338,9 @@ def resolve_uf(
 
     # A row no longer backed by a matched claim (its columns went to pending_validation /
     # outdated / …, or the municipality lost them all) must not keep — nor re-send — the old
-    # values. It is emptied, never deleted (retention): the claims hold the history, and an
-    # empty row is neither pending nor sent.
+    # values. It is emptied, never deleted (retention): the claims hold the history. A row the
+    # API never got becomes {} (neither pending nor sent); one it holds (push_hash) keeps every
+    # column as a tombstone and is pending, so the push clears them (editorial_cleared).
     current = {top(parents.get(ibge)) or f"ibge:{uf}:{ibge}" for ibge in by_ibge}
     for stale in session.scalars(
         select(EditorialDestination).where(
@@ -335,7 +348,12 @@ def resolve_uf(
         )
     ):
         if stale.source_ref not in current:
-            stale.fields, stale.push_error = {}, None
+            emptied = _with_tombstones({}, stale)
+            if emptied == stale.fields:
+                continue  # already only tombstones: nothing new to say
+            stale.fields, stale.push_error = emptied, None
+            if emptied:
+                stale.pushed_at = None
             stale.updated_at = datetime.now(UTC)
             result.destinations_changed += 1
 

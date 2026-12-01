@@ -126,3 +126,35 @@ def test_destination_payload_is_untouched() -> None:
         reliability_score=80,
     )
     assert "curiosities" not in build_push_payload(mar, None)
+
+
+# -- the destination outbox (editorial_destinations) ------------------------------------------
+
+
+def _destination(fields: dict, push_hash: str | None = None):
+    from brave.core.models import EditorialDestination
+
+    return EditorialDestination(
+        source_ref="ibge:ES:3200409", uf="ES", municipio_ibge="3200409", tourist_name="Anchieta",
+        fields=fields, push_hash=push_hash,
+    )  # fmt: skip
+
+
+def test_a_destination_tombstone_already_sent_rides_in_editorial_cleared_never_as_null() -> None:
+    from brave.core.mar.publication import editorial_destination_payload
+
+    fields = {"tips": None, "connectivity_level": "Telefonia: Boa", "how_to_get_there": None}
+    p = editorial_destination_payload(_destination(fields, push_hash="already-pushed"))
+
+    assert p["editorial_cleared"] == ["how_to_get_there", "tips"]  # sorted
+    assert p["connectivity_level"] == "Telefonia: Boa"
+    assert None not in p.values() and not {"how_to_get_there", "tips"} & set(p)
+
+
+def test_a_destination_never_sent_has_nothing_to_clear() -> None:
+    from brave.core.mar.publication import editorial_destination_payload
+
+    never = editorial_destination_payload(_destination({"tips": None, "pace_profile": "lento"}))
+    assert "editorial_cleared" not in never and "tips" not in never
+    nothing = editorial_destination_payload(_destination({"pace_profile": "lento"}, "h"))
+    assert "editorial_cleared" not in nothing  # only when not empty

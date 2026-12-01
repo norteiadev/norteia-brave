@@ -207,6 +207,12 @@ def editorial_destination_payload(row: EditorialDestination) -> dict[str, Any]:
     The API upserts by ``source_ref`` and an explicit null OVERWRITES what it holds, so a
     null / empty / blank column is dropped here, never sent. ``source`` is the prefix of the
     source_ref — what the attraction push's ``destino`` block already sends for it.
+
+    A column kept as None is a tombstone (the resolver: its claim is gone after the row was
+    sent). Once the API holds a copy (``push_hash``) the tombstones ride in
+    ``editorial_cleared`` (sorted, only when not empty) so the API zeroes exactly those columns,
+    as the attraction push does; before that there is nothing to clear. The resolver only
+    writes DESTINATION_PUSHED columns into ``fields``.
     """
     payload: dict[str, Any] = {
         "source_ref": row.source_ref,
@@ -214,10 +220,16 @@ def editorial_destination_payload(row: EditorialDestination) -> dict[str, Any]:
         "tourist_name": row.tourist_name,
         "municipio_ibge": row.municipio_ibge,
     }
+    cleared: list[str] = []
     for column, value in (row.fields or {}).items():
-        if value is None or (isinstance(value, (str, list)) and not "".join(map(str, value)).strip()):
+        if value is None:
+            cleared.append(column)
+            continue
+        if isinstance(value, (str, list)) and not "".join(map(str, value)).strip():
             continue
         payload[column] = value
+    if cleared and row.push_hash:
+        payload["editorial_cleared"] = sorted(cleared)
     return payload
 
 
