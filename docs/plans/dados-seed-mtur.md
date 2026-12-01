@@ -1,6 +1,6 @@
 # Dados Seed → Brave → norteia-api (fonte `mtur`)
 
-Status: plano (27/11/2026), aguardando G1.
+Status: plano (27/11/2026); G1 aprovado em 01/12. F1 implementada no worktree (importador, schema, resolver); `--apply` e repush só com autorização.
 
 ## Decisões do usuário (27/11)
 
