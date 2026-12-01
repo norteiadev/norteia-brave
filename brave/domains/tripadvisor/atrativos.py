@@ -365,18 +365,26 @@ class TripAdvisorAtrativosIngest:
                 geo_id, start_page=start_page
             ):
                 yield None, offset, cards
-                if capped.get(geo_id):
+                if geo_id in capped:
                     break
             start_page = 1
         else:
             async for _ in client.fetch_attractions_paginated_gql(geo_id, max_pages=1):
                 pass
-            if not capped.get(geo_id):
+            if geo_id not in capped:
                 # No longer capped: the whole unfiltered listing, from the top.
                 async for offset, cards in client.fetch_attractions_paginated_gql(geo_id):
                     yield None, offset, cards
                 return
-        categories = capped.get(geo_id) or []
+        if geo_id not in capped:
+            return  # under the cap: the unfiltered listing above was the whole UF
+        categories = capped[geo_id]
+        if not categories:
+            # Capped but no category codes (TA changed `filters`): ending here would drop
+            # everything past result 10000 as a finished sweep.
+            raise SourceSchemaError(
+                f"TripAdvisor listing capped without category codes (geo {geo_id})"
+            )
         if start_category in categories:
             categories = categories[categories.index(start_category) :]
         elif start_category is not None:

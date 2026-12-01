@@ -9,6 +9,7 @@ import respx
 
 from brave.domains.tripadvisor import sweep_progress
 from brave.domains.tripadvisor.atrativos import TripAdvisorAtrativosIngest
+from brave.shared.exceptions import SourceSchemaError
 from tests.unit.domains.tripadvisor.test_pagination import _flex_card, _gql_envelope, _make_client
 
 _GQL = "https://www.tripadvisor.com.br/data/graphql/ids"
@@ -75,7 +76,9 @@ async def test_soft_fail_at_the_cap_ends_the_listing():
 class _FakeClient:
     """Unfiltered page 1 reports the cap; each category has two pages."""
 
-    def __init__(self):
+    def __init__(self, codes: list[str] | None = None):
+        self.codes = ["47", "57"] if codes is None else codes  # [] = capped, no codes
+        self.capped = True
         self.capped_categories: dict[int, list[str]] = {}
         self.calls: list[tuple[int, str | None]] = []
 
@@ -84,7 +87,8 @@ class _FakeClient:
     ):
         self.calls.append((start_page, category))
         if category is None:
-            self.capped_categories[geo_id] = ["47", "57"]
+            if self.capped:
+                self.capped_categories[geo_id] = self.codes
             for page in range(start_page, min(start_page + max_pages, 3)):
                 yield (page - 1) * 30, [{"locationId": page}]
             return
@@ -92,9 +96,9 @@ class _FakeClient:
             yield (page - 1) * 30, [{"locationId": f"{category}-{page}"}]
 
 
-async def _walk(start_page=1, start_category=None):
+async def _walk(start_page=1, start_category=None, fake=None):
     ingest = TripAdvisorAtrativosIngest.__new__(TripAdvisorAtrativosIngest)
-    fake = _FakeClient()
+    fake = fake or _FakeClient()
     ingest._client = fake  # type: ignore[assignment]
     out = [
         (cat, off // 30 + 1)
@@ -126,3 +130,24 @@ def test_uf_cursor_carries_the_category():
     sweep_progress.record_uf_page(rc, "RJ", 5, 269)
     assert sweep_progress.get_uf_resume_category(rc, "RJ") is None
     assert sweep_progress.get_uf_resume_page(rc, "RJ") == 5
+
+
+@pytest.mark.asyncio
+async def test_capped_without_category_codes_fails_instead_of_ending_the_uf():
+    with pytest.raises(SourceSchemaError):
+        await _walk(fake=_FakeClient(codes=[]))
+
+
+@pytest.mark.asyncio
+async def test_resume_when_no_longer_capped_lists_the_whole_uf():
+    fake = _FakeClient()
+    fake.capped = False
+    pages, calls = await _walk(start_page=2, start_category="57", fake=fake)
+    assert pages == [(None, 1), (None, 2)]
+    assert calls == [(1, None), (1, None)]
+
+
+@pytest.mark.asyncio
+async def test_resume_in_a_category_ta_dropped_walks_every_category_from_page_one():
+    pages, _ = await _walk(start_page=2, start_category="99")
+    assert pages == [("47", 1), ("47", 2), ("57", 1), ("57", 2)]
