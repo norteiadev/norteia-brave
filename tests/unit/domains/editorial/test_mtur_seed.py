@@ -1,0 +1,286 @@
+"""Editorial source ``mtur``: the seed spreadsheets → deterministic claim drafts (no LLM).
+
+Pure seams: the xlsx reader and the five row parsers. Fixtures are tiny xlsx written here
+(``tests/fakes/xlsx.py``), never the real files."""
+
+from __future__ import annotations
+
+import struct
+
+import pytest
+
+from brave.domains.editorial import mtur_seed as m
+from tests.fakes.xlsx import write_xlsx
+
+
+def test_reader_gives_dict_rows_keeps_blank_cells_aligned_and_picks_the_sheet(tmp_path) -> None:
+    p = write_xlsx(
+        tmp_path / "a.xlsx",
+        {
+            "outra": [["x"], ["1"]],
+            "destino_rows": [
+                ["lixo", "", ""],  # a title row above the header
+                ["A", "B", "C"],
+                ["a1", None, "c1"],  # the blank B must not shift C
+                [None, "b2", 7],
+            ],
+        },
+    )
+    assert m.read_rows(p, sheet="destino_rows", header_key="A") == [
+        {"A": "a1", "B": "", "C": "c1"},
+        {"A": "", "B": "b2", "C": "7"},
+    ]
+    assert m.read_rows(p)[0] == {"x": "1"}  # first sheet, header on the first row
+    with pytest.raises(m.SeedFileError):
+        m.read_rows(p, sheet="nao existe")
+    bad = tmp_path / "b.xlsx"
+    bad.write_bytes(b"not a zip")
+    with pytest.raises(m.SeedFileError):
+        m.read_rows(bad)
+
+
+def _ewkb_point(lon: float, lat: float, *, big: bool = False) -> str:
+    """hex EWKB, SRID 4326 Point (PostGIS little-endian by default)."""
+    if big:
+        return (b"\x00" + struct.pack(">IIdd", 0x20000001, 4326, lon, lat)).hex().upper()
+    return (b"\x01" + struct.pack("<IIdd", 0x20000001, 4326, lon, lat)).hex().upper()
+
+
+def test_geom_decodes_ewkb_to_lat_lng() -> None:
+    assert m.decode_point(_ewkb_point(-38.5014, -12.9714)) == (-12.9714, -38.5014)
+    assert m.decode_point(_ewkb_point(-46.6333, -23.5505, big=True)) == (-23.5505, -46.6333)
+    for junk in ("", "zz", "0101", _ewkb_point(-38.5, 99.0)):  # junk / out of range
+        assert m.decode_point(junk) is None
+
+
+# -- junk values -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "junk",
+    ["", "  ", "nan", "NaN", "não encontrado", "Não encontrado", "Informação não encontrada",
+     "INFORMACAO NAO ENCONTRADA", "não informado", "Nao informado", "-", "Não se aplica", None],
+)  # fmt: skip
+def test_junk_values_are_dropped(junk) -> None:
+    assert m.clean(junk) is None
+
+
+def test_a_real_value_is_kept_stripped() -> None:
+    assert m.clean("  Gratuito \n") == "Gratuito"
+
+
+# -- Destinos_mtur_seed ----------------------------------------------------------------------
+
+SEED_ROW = {
+    "codigo_ibge": "1100023",
+    "municipio_destino": "Ariquemes",
+    "estado_uf": "RO",
+    "regiao_turistica": "Polo Turístico Vale Do Jamari",
+    "categoria_turistica": "Oferta Principal",
+    "tags_destino": '["Aventura","Pesca"]',
+    "descricao": "Tendo um grande potencial econômico, se destaca na região.",
+    "latitude": "-9978684",  # no decimal point: must never be used
+    "longitude": "-6.3056846E7",
+    "geom": _ewkb_point(-63.056846, -9.978684),
+}
+
+
+def test_seed_row_gives_description_offer_type_and_the_geom_coordinate() -> None:
+    assert m.parse_destino_seed(SEED_ROW) == {
+        "description": "Tendo um grande potencial econômico, se destaca na região.",
+        "offer_type": "main",
+        "latitude": -9.978684,
+        "longitude": -63.056846,
+    }
+
+
+@pytest.mark.parametrize(
+    "label,offer",
+    [("Oferta Principal", "main"), ("Oferta Complementar", "complementary"),
+     ("Oferta de apoio ao turismo", "support")],
+)  # fmt: skip
+def test_offer_type_from_the_category(label, offer) -> None:
+    assert m.parse_destino_seed({**SEED_ROW, "categoria_turistica": label})["offer_type"] == offer
+
+
+def test_seed_never_falls_back_to_the_lat_lng_columns() -> None:
+    out = m.parse_destino_seed(
+        {**SEED_ROW, "geom": "", "categoria_turistica": "Outra", "descricao": "não encontrado"}
+    )
+    assert out == {}  # no geom → no coordinate; unknown category → none; junk text → none
+
+
+# -- Relatorio RAW ---------------------------------------------------------------------------
+
+RAW_ROW = {
+    "UF": "AC",
+    "Código IBGE": "1200054",
+    "Aeroporto": "Sim",
+    "Sistema de Transporte": "Transporte rodoviário de passageiros: (Transporte rodoviário coletivo de passageiros, táxi)",
+    "Principal forma de acesso ao(s) destino(s) turístico(s)": "Aeroporto;\nRodovia",
+    "Situação do acesso aos Atrativos Turísticos": "Boa",
+    "Qualidade da rede de telefonia celular": "Regular",
+    "Qualidade do fornecimento de internet": "Ótima",
+}
+
+
+def test_raw_row_composes_how_to_get_there_and_connectivity_from_fixed_templates() -> None:
+    assert m.parse_raw(RAW_ROW) == {
+        "how_to_get_there": (
+            "Aeroporto no município: sim. Principal forma de acesso: Aeroporto, Rodovia. "
+            "Sistema de transporte: Transporte rodoviário de passageiros. "
+            "Situação do acesso aos atrativos: Boa."
+        ),
+        "connectivity_level": "Telefonia: Regular; Internet: Ótima",
+    }
+
+
+def test_raw_columns_are_matched_by_a_normalised_prefix_and_junk_parts_are_left_out() -> None:
+    row = {
+        "Aeroporto": "-",
+        "Principal forma de acesso ao(s) destino(s) tu": "Rodovia",  # a truncated header
+        "SITUAÇÃO DO ACESSO aos atrativos turísticos": "-",
+        "Qualidade da rede de telefonia celular": "Boa",
+        "Qualidade do fornecimento de internet": "",
+    }
+    assert m.parse_raw(row) == {
+        "how_to_get_there": "Principal forma de acesso: Rodovia.",
+        "connectivity_level": "Telefonia: Boa",
+    }
+    assert m.parse_raw({"Aeroporto": "Não"}) == {}  # an airport answer alone says nothing on access
+
+
+# -- Atividades ------------------------------------------------------------------------------
+
+ATIV_PERIOD = "Qual o período de maior fluxo turístico? (descreva os meses de Jan-Dez)."
+
+
+@pytest.mark.parametrize(
+    "text,months",
+    [
+        ("setembro a abril", ["Janeiro", "Fevereiro", "Março", "Abril", "Setembro", "Outubro", "Novembro", "Dezembro"]),
+        ("Janeiro, Julho a Setembro", ["Janeiro", "Julho", "Agosto", "Setembro"]),
+        ("JAN, FEV E MAR", ["Janeiro", "Fevereiro", "Março"]),
+        ("jan-fev jun-jul", ["Janeiro", "Fevereiro", "Junho", "Julho"]),
+        ("Dez-Jan-Fev", ["Janeiro", "Fevereiro", "Dezembro"]),
+        ("Alta temporada nos meses de dezembro, janeiro e julho.", ["Janeiro", "Julho", "Dezembro"]),
+        ("Abril - Junho /Novembro - Janeiro", ["Janeiro", "Abril", "Maio", "Junho", "Novembro", "Dezembro"]),
+        ("De segunda a quinta, semanalmente, devido ao fluxo de negócios", []),
+        ("0", []),
+    ],
+)  # fmt: skip
+def test_months_of_the_peak_period(text, months) -> None:
+    assert m.parse_months(text) == months
+
+
+def test_atividades_row_gives_seasonality_and_the_bed_count() -> None:
+    row = {
+        "UF": "AL",
+        "Município": "Água Branca",
+        "Nº de Leitos": "46",
+        ATIV_PERIOD: "Junho a Agosto",
+    }
+    assert m.parse_atividades(row) == {
+        "seasonality": ["Junho", "Julho", "Agosto"],
+        "estimated_hotel_capacity": 46,
+    }
+    assert m.parse_atividades({**row, "Nº de Leitos": "1.349", ATIV_PERIOD: ""}) == {
+        "estimated_hotel_capacity": 1349
+    }
+    assert m.parse_atividades({**row, "Nº de Leitos": "0", ATIV_PERIOD: "não informado"}) == {}
+    assert m.parse_atividades({**row, "Nº de Leitos": "muitos"}) == {
+        "seasonality": ["Junho", "Julho", "Agosto"]
+    }
+
+
+# -- Victor ----------------------------------------------------------------------------------
+
+VICTOR_ROW = {
+    "nomePrincipal": "Cais do Porto",
+    "outrosNomes": "Estação do Porto",
+    "latWGS84": "-76286",
+    "lonWGS84": "-726703",
+    "comoChegar": "No centro da cidade, a pé.",
+    "descricao": "Construído em 1912.",
+    "horarioFuncionamento": "Acesso livre 24 horas",
+    "melhorHorario": "Final da tarde",
+    "acesso": "Gratuito",
+    "infraestrutura": "Praça ao redor com bancos.",
+    "guiasTuristicos": "Informação não encontrada",
+    "municipio": "Cruzeiro do Sul",
+    "uf": "AC",
+    "ibge": "1200203",
+}
+
+
+def test_victor_row_fills_the_attraction_columns() -> None:
+    assert m.parse_victor(VICTOR_ROW) == {
+        "how_to_get_there": "No centro da cidade, a pé.",
+        "local_infrastructure": "Praça ao redor com bancos.",
+        "tips": "Melhor momento para visitar: Final da tarde.",
+        "price": "Gratuito",
+        "free_entry": True,
+        "opening_hours": "Acesso livre 24 horas",
+    }
+
+
+def test_victor_tips_join_the_best_time_and_the_guides_and_junk_leaves_a_column_out() -> None:
+    row = {**VICTOR_ROW, "guiasTuristicos": "Guias disponíveis na cidade.", "melhorHorario": "não encontrado",
+           "comoChegar": "", "acesso": "Gratuito ou pago (verificar na bilheteria)"}  # fmt: skip
+    out = m.parse_victor(row)
+    assert out["tips"] == "Guias de turismo: Guias disponíveis na cidade."
+    assert "how_to_get_there" not in out
+    assert out["price"] == "Gratuito ou pago (verificar na bilheteria)" and "free_entry" not in out
+
+
+# -- Explorador ------------------------------------------------------------------------------
+
+EXPL_ROW = {
+    "Atração (Nome)": "Ponte JK",
+    "Localização/Municipio": "Brasília",
+    "UF": "DF",
+    "Codigo IBGE": "0000000",  # not trusted
+    "Horário Funcionamento": "Livre acesso, 24h",
+    "Valor da entrada": "Em torno de R$ 15 a R$ 20",
+    "Como reservar/comprar": "Presencial",
+    "Infraestrutura local da atração": "• Estacionamento próximo - Área para pedestres",
+}
+
+
+def test_explorador_row_fills_the_attraction_columns() -> None:
+    assert m.parse_explorador(EXPL_ROW) == {
+        "opening_hours": "Livre acesso, 24h",
+        "price": "Em torno de R$ 15 a R$ 20",
+        "free_entry": False,
+        "local_infrastructure": "Estacionamento próximo - Área para pedestres",
+        "tips": "Como reservar ou comprar: Presencial.",
+    }
+    junk = {**EXPL_ROW, "Horário Funcionamento": "não encontrado", "Valor da entrada": "não encontrado",
+            "Como reservar/comprar": "Não se aplica", "Infraestrutura local da atração": ""}  # fmt: skip
+    assert m.parse_explorador(junk) == {}
+
+
+# -- the entity layer: the API's limits and the D3 clean-up -----------------------------------
+
+
+def test_finalize_applies_the_api_limits_stability_and_the_tips_cleanup() -> None:
+    drafts, errors = m.finalize(
+        "destino", "Pancas",
+        {"connectivity_level": "x" * 51, "estimated_hotel_capacity": 10, "latitude": 99.0},
+        evidence="mtur: a.xlsx",
+    )  # fmt: skip
+    assert [(d.field, d.value, d.stability, d.evidence) for d in drafts] == [
+        ("estimated_hotel_capacity", 10, "estavel", "mtur: a.xlsx")
+    ]
+    assert len(errors) == 2
+
+    drafts, _ = m.finalize(
+        "atrativo", "Ponte",
+        {"tips": "Vá cedo. Melhor momento: das 8h às 10h.", "price": "R$ 10", "free_entry": False},
+        evidence="e",
+    )  # fmt: skip
+    assert {d.field: (d.value, d.stability) for d in drafts} == {
+        "tips": ("Vá cedo.", "estavel"),  # the sentence with hours is volatile: dropped (D3)
+        "price": ("R$ 10", "volatil"),
+        "free_entry": (False, "volatil"),
+    }
