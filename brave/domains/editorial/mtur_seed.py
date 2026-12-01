@@ -1,8 +1,8 @@
 """Editorial source ``mtur``: the seed spreadsheets (Mtur seed, RAW report, Atividades por UF,
 Victor, Explorador) turned into claims, deterministically — no LLM, no network.
 
-The spreadsheets are untrusted files: they are only READ (stdlib ``zipfile`` + ``xml``: no
-openpyxl dependency, same approach as ``scripts/cadastur_import.py``), never executed.
+The spreadsheets are untrusted files: they are only READ (openpyxl, after a check of the zip
+itself), never executed.
 
 Layers, all testable without HTTP:
   - ``read_rows`` / ``decode_point``: xlsx → dict rows; hex EWKB ``geom`` → (lat, lng);
@@ -18,7 +18,7 @@ import re
 import struct
 import unicodedata
 import uuid
-import xml.etree.ElementTree as ET
+import warnings
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -27,6 +27,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from openpyxl import load_workbook
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -41,10 +42,6 @@ from brave.domains.editorial.schema import ClaimDraft, claim_drafts, parse_extra
 SOURCE = "mtur"
 URL_PREFIX = "mtur://"
 
-_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-_REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-_PKG_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-
 
 class SeedFileError(ValueError):
     """The file is not a readable xlsx, or lacks the requested sheet."""
@@ -52,106 +49,44 @@ class SeedFileError(ValueError):
 
 # -- xlsx reader -----------------------------------------------------------------------------
 
-
-# The spreadsheets are untrusted. A member is refused before it is read when its DECLARED
-# uncompressed size (the zip's central directory) is over the cap, or when it is not stored /
-# deflate: ``zipfile`` reads a deflate member in bounded chunks and stops at the declared size, but
-# inflates a bzip2 / LZMA block whole, with no bound. The cap is low because sharedStrings.xml is
-# parsed whole (``ET.fromstring``). A row is kept sparse (column -> cell) and cut to the header's
-# columns, so a cell far to the right costs one entry, not a row as wide as it; a reference past
-# Excel's last column (XFD) is refused.
+# The spreadsheets are untrusted, so the zip is checked BEFORE openpyxl opens it: every member
+# stored or deflate (``zipfile`` reads deflate in bounded chunks up to the declared size, but
+# inflates a bzip2 / LZMA block whole, with no bound), each declaring at most 50 MB uncompressed
+# (openpyxl parses sharedStrings whole) and the whole archive at most 200 MB. Data rows are read
+# only as wide as the header, so a cell far to the right never widens a row.
 MAX_MEMBER_BYTES = 50 * 1024 * 1024
-MAX_COLUMNS = 16384  # XFD
+MAX_TOTAL_BYTES = 200 * 1024 * 1024
+HEADER_SEARCH_ROWS = 50  # the header is near the top (row 4 at most in the Atividades files)
 _SAFE_COMPRESSION = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
 
-def _col_index(ref: str) -> int:
-    letters = "".join(c for c in ref if c.isalpha())
-    if len(letters) > 3:
-        raise SeedFileError(f"cell {ref[:20]!r}: column past XFD")
-    n = 0
-    for ch in letters:
-        n = n * 26 + (ord(ch.upper()) - 64)
-    if n > MAX_COLUMNS:
-        raise SeedFileError(f"cell {ref[:20]!r}: column past XFD")
-    return n - 1
-
-
-def _member(zf: zipfile.ZipFile, name: str) -> str:
-    """``name`` after the compression and size checks (KeyError when absent, as ``zf.read``)."""
-    info = zf.getinfo(name)
-    if info.compress_type not in _SAFE_COMPRESSION:
-        raise SeedFileError(
-            f"{name}: compression {info.compress_type} refused (stored/deflate only)"
-        )
-    size = info.file_size
-    if size > MAX_MEMBER_BYTES:
-        raise SeedFileError(f"{name}: too large uncompressed ({size} bytes > {MAX_MEMBER_BYTES})")
-    return name
-
-
-def _text(node: ET.Element) -> str:
-    return "".join(t.text or "" for t in node.iter(f"{_NS}t"))
-
-
-def _sheet_path(zf: zipfile.ZipFile, sheet: str | None) -> str:
-    book = ET.fromstring(zf.read(_member(zf, "xl/workbook.xml")))
-    sheets = book.findall(f"{_NS}sheets/{_NS}sheet")
-    if not sheets:
-        raise SeedFileError("workbook without sheets")
-    if sheet is None:
-        chosen = sheets[0]
-    else:
-        chosen = next((s for s in sheets if s.get("name") == sheet), None)
-        if chosen is None:
-            raise SeedFileError(
-                f"sheet {sheet!r} not found (have: {[s.get('name') for s in sheets]})"
-            )
-    rid = chosen.get(f"{_REL_NS}id")
-    rels = ET.fromstring(zf.read(_member(zf, "xl/_rels/workbook.xml.rels")))
-    target = next(
-        (r.get("Target") for r in rels.findall(f"{_PKG_REL_NS}Relationship") if r.get("Id") == rid),
-        None,
-    )
-    if not target:
-        raise SeedFileError("sheet without a relationship target")
-    return target.lstrip("/") if target.startswith("/") else f"xl/{target}"
-
-
-def _grid(path: Path, sheet: str | None) -> list[dict[int, str]]:
-    """The sheet's rows, each a sparse ``{column index: text}`` (empty cells left out)."""
+def _check_zip(path: Path) -> None:
     try:
         with zipfile.ZipFile(path) as zf:
-            strings: list[str] = []
-            if "xl/sharedStrings.xml" in zf.namelist():
-                strings = [
-                    _text(si) for si in ET.fromstring(zf.read(_member(zf, "xl/sharedStrings.xml")))
-                ]
-            rows: list[dict[int, str]] = []
-            with zf.open(_member(zf, _sheet_path(zf, sheet))) as fh:
-                for _ev, row in ET.iterparse(fh, events=("end",)):
-                    if row.tag != f"{_NS}row":
-                        continue
-                    cells: dict[int, str] = {}
-                    for c in row.findall(f"{_NS}c"):
-                        kind = c.get("t")
-                        if kind == "inlineStr":
-                            is_ = c.find(f"{_NS}is")
-                            value = _text(is_) if is_ is not None else ""
-                        else:
-                            v = c.find(f"{_NS}v")
-                            value = (v.text or "") if v is not None else ""
-                            if kind == "s" and value.isdigit():
-                                value = strings[int(value)] if int(value) < len(strings) else ""
-                        if value != "" and c.get("r"):
-                            cells[_col_index(c.get("r") or "")] = value
-                    rows.append(cells)
-                    row.clear()
-            return rows
-    except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+            members = zf.infolist()
+    except (zipfile.BadZipFile, OSError) as exc:
         raise SeedFileError(f"{path.name}: not a readable xlsx ({exc})") from exc
-    except SeedFileError as exc:
-        raise SeedFileError(f"{path.name}: {exc}") from exc
+    total = 0
+    for info in members:
+        if info.compress_type not in _SAFE_COMPRESSION:
+            raise SeedFileError(
+                f"{path.name}: {info.filename}: compression {info.compress_type} refused "
+                "(stored/deflate only)"
+            )
+        if info.file_size > MAX_MEMBER_BYTES:
+            raise SeedFileError(
+                f"{path.name}: {info.filename}: too large uncompressed "
+                f"({info.file_size} bytes > {MAX_MEMBER_BYTES})"
+            )
+        total += info.file_size
+    if total > MAX_TOTAL_BYTES:
+        raise SeedFileError(
+            f"{path.name}: too large uncompressed in total ({total} bytes > {MAX_TOTAL_BYTES})"
+        )
+
+
+def _cell(value: Any) -> str:
+    return "" if value is None else str(value)
 
 
 def read_rows(
@@ -160,23 +95,46 @@ def read_rows(
     """The sheet's data rows as ``{header: text}``. The header is the first row holding the cell
     ``header_key`` (default: the first non-empty row): the Atividades files carry a title above
     it, at a different row from one UF to the next. Blank rows are dropped, a cell is a stripped
-    string (``12.0`` → ``12``), a repeated header keeps its first column."""
-    grid = _grid(path, sheet)
-    start = next(
-        (i for i, r in enumerate(grid) if (header_key in r.values() if header_key else r)), None
-    )
-    if start is None:
-        return []
-    header: dict[str, int] = {}  # header text -> its (first) column; cells elsewhere are dropped
-    for i in sorted(grid[start]):
-        if (h := grid[start][i].strip()) and h not in header:
-            header[h] = i
-    out: list[dict[str, str]] = []
-    for raw in grid[start + 1 :]:
-        row = {h: _plain(raw.get(i, "")) for h, i in header.items()}
-        if any(row.values()):
-            out.append(row)
-    return out
+    string (``12.0`` → ``12``), a repeated header keeps its first column, a cell outside the
+    header's columns is never read. Any failure is a ``SeedFileError`` naming the file."""
+    _check_zip(path)
+    try:
+        with warnings.catch_warnings():  # "no default style" etc.: styles are never read here
+            warnings.simplefilter("ignore", UserWarning)
+            wb = load_workbook(path, read_only=True, data_only=True)
+    except Exception as exc:  # noqa: BLE001 — an untrusted file may fail in any way
+        raise SeedFileError(f"{path.name}: not a readable xlsx ({exc})") from exc
+    try:
+        if sheet is not None and sheet not in wb.sheetnames:
+            raise SeedFileError(f"{path.name}: sheet {sheet!r} not found (have: {wb.sheetnames})")
+        ws = wb[sheet] if sheet is not None else wb.worksheets[0]
+        start, header = None, []
+        for i, values in enumerate(ws.iter_rows(max_row=HEADER_SEARCH_ROWS, values_only=True), 1):
+            cells = [_cell(v) for v in values]
+            if (header_key in cells) if header_key else any(cells):
+                start, header = i, cells
+                break
+        if start is None:
+            return []
+        columns: dict[str, int] = {}  # header text -> its (first) column
+        for i, text in enumerate(header):
+            if (h := text.strip()) and h not in columns:
+                columns[h] = i
+        width = max(columns.values()) + 1
+        out: list[dict[str, str]] = []
+        for values in ws.iter_rows(min_row=start + 1, max_col=width, values_only=True):
+            row = {
+                h: _plain(_cell(values[i] if i < len(values) else None)) for h, i in columns.items()
+            }
+            if any(row.values()):
+                out.append(row)
+        return out
+    except SeedFileError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — an untrusted file may fail in any way
+        raise SeedFileError(f"{path.name}: not a readable xlsx ({exc})") from exc
+    finally:
+        wb.close()
 
 
 def _plain(v: str) -> str:

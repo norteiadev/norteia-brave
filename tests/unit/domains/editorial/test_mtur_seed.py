@@ -1,7 +1,7 @@
 """Editorial source ``mtur``: the seed spreadsheets → deterministic claim drafts (no LLM).
 
-Pure seams: the xlsx reader and the five row parsers. Fixtures are tiny xlsx written here
-(``tests/fakes/xlsx.py``), never the real files."""
+Pure seams: the xlsx reader (openpyxl behind a zip check) and the five row parsers. Fixtures are
+tiny xlsx written here (``tests/fakes/xlsx.py``, openpyxl), never the real files."""
 
 from __future__ import annotations
 
@@ -46,51 +46,49 @@ def _rewrite(src, dst, member: str, data: bytes) -> None:
             zout.writestr(info, data if info.filename == member else zin.read(info))
 
 
+def _forge_sizes(src, dst, sizes: dict[str, int]) -> None:
+    """Copy ``src`` with the central directory declaring ``sizes`` (uncompressed) for members."""
+    blob = bytearray(src.read_bytes())
+    entry = blob.find(b"PK\x01\x02")
+    while entry != -1:
+        name_len = struct.unpack_from("<H", blob, entry + 28)[0]
+        name = bytes(blob[entry + 46 : entry + 46 + name_len]).decode()
+        if name in sizes:
+            blob[entry + 24 : entry + 28] = struct.pack("<I", sizes[name])
+        entry = blob.find(b"PK\x01\x02", entry + 4)
+    dst.write_bytes(bytes(blob))
+
+
 def test_a_member_declaring_a_huge_uncompressed_size_is_refused_before_it_is_read(tmp_path) -> None:
     """Untrusted file: a zip bomb must not be inflated. The central directory is forged to
-    declare 300 MB for the sheet; the reader refuses it on the declared size alone."""
+    declare 300 MB for the sheet; the file is refused on the declared size alone."""
     p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
-    blob = bytearray(p.read_bytes())
-    entry = blob.find(b"PK\x01\x02", blob.find(b"xl/worksheets/sheet1.xml") - 200)
-    while blob[entry + 46 : entry + 46 + 24] != b"xl/worksheets/sheet1.xml":
-        entry = blob.find(b"PK\x01\x02", entry + 4)
-    blob[entry + 24 : entry + 28] = struct.pack("<I", 300 * 1024 * 1024)  # uncompressed size
     forged = tmp_path / "bomb.xlsx"
-    forged.write_bytes(bytes(blob))
-    assert (
-        zipfile.ZipFile(forged).getinfo("xl/worksheets/sheet1.xml").file_size > m.MAX_MEMBER_BYTES
-    )
+    _forge_sizes(p, forged, {"xl/worksheets/sheet1.xml": 300 * 1024 * 1024})
+    assert zipfile.ZipFile(forged).getinfo("xl/worksheets/sheet1.xml").file_size > 50 * 1024 * 1024
     with pytest.raises(m.SeedFileError, match="too large"):
         m.read_rows(forged)
 
 
-def test_a_cell_reference_past_the_last_excel_column_is_refused(tmp_path) -> None:
-    """XFD (16384) is Excel's last column; "ZZZZZZ1" would make the reader allocate a row of
-    hundreds of millions of cells."""
+def test_members_under_the_cap_one_by_one_but_over_200_mb_together_are_refused(tmp_path) -> None:
     p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
-    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    sheet = (
-        f'<worksheet xmlns="{ns}"><sheetData><row r="1">'
-        '<c r="ZZZZZZ1" t="inlineStr"><is><t>x</t></is></c></row></sheetData></worksheet>'
-    ).encode()
-    bad = tmp_path / "wide.xlsx"
-    _rewrite(p, bad, "xl/worksheets/sheet1.xml", sheet)
-    with pytest.raises(m.SeedFileError, match="column"):
-        m.read_rows(bad)
-    xfe = tmp_path / "xfe.xlsx"  # three letters, one past XFD
-    _rewrite(p, xfe, "xl/worksheets/sheet1.xml", sheet.replace(b"ZZZZZZ1", b"XFE1"))
-    with pytest.raises(m.SeedFileError, match="column"):
-        m.read_rows(xfe)
-    ok = tmp_path / "xfd.xlsx"  # the last real column is fine
-    _rewrite(p, ok, "xl/worksheets/sheet1.xml", sheet.replace(b"ZZZZZZ1", b"XFD1"))
-    assert m.read_rows(ok) == []  # read fine: a header row and nothing below it
+    padded = tmp_path / "padded.xlsx"
+    with zipfile.ZipFile(p) as zin, zipfile.ZipFile(padded, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info, zin.read(info))
+        for i in range(5):
+            zout.writestr(f"xl/media/image{i}.bin", b"x")
+    forged = tmp_path / "many.xlsx"
+    _forge_sizes(padded, forged, {f"xl/media/image{i}.bin": 45 * 1024 * 1024 for i in range(5)})
+    with pytest.raises(m.SeedFileError, match="too large"):
+        m.read_rows(forged)
 
 
 def test_rows_with_only_a_far_column_cost_no_memory_and_cells_past_the_header_are_dropped(
     tmp_path,
 ) -> None:
     """A few KB compressed of rows that each hold one cell at XFD must not become 16384 slots per
-    row: cells are kept sparse and only the header's columns reach a row."""
+    row: only the header's columns are read."""
     import tracemalloc
 
     p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
