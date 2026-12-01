@@ -162,18 +162,20 @@ def test_the_destination_payload_carries_every_column_the_api_accepts_within_its
 ) -> None:
     _municipio(session)
     d = _doc(session, "mtur", f"mtur://destinos_seed/{IBGE}", OLD)
+    copy = _doc(session, "copy_destino", f"copy://destino/{IBGE}", NEW)
     values = {
-        "description": "Município do interior capixaba.",
         "offer_type": "main",
         "latitude": -19.2201,
         "longitude": -40.8493,
         "seasonality": ["Janeiro", "Julho"],
-        "how_to_get_there": "Aeroporto no município: Não. Principal forma de acesso: Rodovia.",
         "connectivity_level": "Telefonia: Boa; Internet: Regular",
         "estimated_hotel_capacity": 46,
     }
     for field, value in values.items():
         _claim(session, d, "destino", field, value, key=IBGE)
+    _claim(session, d, "destino", "mtur_description", "Texto cru do Mtur.", key=IBGE)
+    _claim(session, copy, "destino", "description", "Pancas guarda serras e café.", key=IBGE)
+    values["description"] = "Pancas guarda serras e café."
     resolve_uf(session, UF, today=TODAY)
 
     payload = editorial_destination_payload(session.get(EditorialDestination, f"ibge:{UF}:{IBGE}"))
@@ -186,3 +188,25 @@ def test_the_destination_payload_carries_every_column_the_api_accepts_within_its
     assert len(payload["connectivity_level"]) <= 50 and isinstance(
         payload["estimated_hotel_capacity"], int
     )
+
+
+def test_on_a_destination_copy_destino_wins_over_mtur_and_mtur_over_the_rest(session) -> None:
+    """Precedence per column on a destination: copy_destino > mtur > any other source, however
+    old; within one source the most recent post, then the URL."""
+    _municipio(session)
+    copy = _doc(session, "copy_destino", f"copy://destino/{IBGE}", date(2025, 1, 1))
+    mtur = _doc(session, "mtur", f"mtur://destinos_seed/{IBGE}", OLD)
+    web = _doc(session, "web_parallel", "web://parallel/z", NEW)
+    for d, text in ((copy, "Da Norteia."), (mtur, "Do Mtur."), (web, "Da web.")):
+        _claim(session, d, "destino", "description", text, key=IBGE)
+    for d, text in ((mtur, "Do Mtur."), (web, "Da web.")):
+        _claim(session, d, "destino", "tips", text, key=IBGE)
+    _claim(session, web, "destino", "pace_profile", "lento", key=IBGE)
+
+    resolve_uf(session, UF, today=TODAY)
+
+    assert session.get(EditorialDestination, f"ibge:{UF}:{IBGE}").fields == {
+        "description": "Da Norteia.",
+        "tips": "Do Mtur.",
+        "pace_profile": "lento",
+    }

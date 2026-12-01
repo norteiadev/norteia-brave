@@ -238,6 +238,10 @@ MAX_POST_AGE = timedelta(days=365)
 # (b) are exempt from the age rule below. An attraction from the same source keeps both rules:
 # the most recent claim wins, and a perishable one over a year old waits for the web check.
 OFFICIAL_SOURCE = "mtur"
+# Per-column precedence on a DESTINATION, highest first (user decision 2026-12-01): the Norteia
+# copywriter's text (copy_destino, today only ``description``) over the Mtur over any other
+# source, however old; within one source the most recent claim, then the URL.
+DESTINATION_SOURCE_RANK: dict[str, int] = {"copy_destino": 2, OFFICIAL_SOURCE: 1}
 
 
 def needs_validation(
