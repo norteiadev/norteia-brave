@@ -105,3 +105,9 @@ Tempo de agente: ~2–3 h + execução.
   3. `resolve_uf(commit=False)` existe para isso; o padrão continua `True`.
   4. Uma coluna que sai de um destino já enviado vira tombstone e vai em `editorial_cleared` no push (ex.: o `how_to_get_there` do Mtur antigo, depois do reimport). A norteia-api ainda não aceita `editorial_cleared` no destino: a chave é descartada sem erro até a F2 (norteia-api#306).
 - **Ordem segura:** `mtur_seed_import --apply` → `destino_copy --apply` → `editorial_resolve` (dry-run, conferir o diff) → `editorial_resolve --apply` → só então religar `editorial_push_enabled`.
+
+### Religar o push depois do merge (review de 01/12)
+
+- Os beats resolvem todas as fontes de `editorial_sources`, `copy_destino` e `mtur` inclusive. Isso é o desenho: o controle do envio é o `editorial_push_enabled`, hoje pausado. Tirar as fontes dos beats faria os beats limparem os valores.
+- **A primeira religação do `editorial_push_enabled` depois do merge exige antes um `scripts/editorial_resolve.py --uf UF` em dry-run para cada UF afetada, revisado com o usuário.**
+- O `editorial_cleared` do destino fica atrás de `editorial_destination_cleared_enabled` (padrão desligado) até a norteia-api#306. Desligado, as tombstones não entram no payload nem no digest. Ligado, o payload muda e as linhas já enviadas com tombstone são reenviadas uma vez.

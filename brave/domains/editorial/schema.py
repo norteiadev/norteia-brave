@@ -178,8 +178,10 @@ VOLATILE_FIELDS = frozenset(
         "safety_alerts",
     }  # fmt: skip
 )
-# Destination columns only the ``mtur`` source writes (spreadsheets). Not offered to the
-# extraction model (``COLUMNS``): a blog post must not fill a coordinate or a description.
+# Destination columns the extraction model never writes (not in ``COLUMNS``): a blog post must
+# not fill a coordinate or a description. The ``mtur`` source writes the Mtur ones from the
+# spreadsheets (mtur_description, offer_type, latitude/longitude, estimated_hotel_capacity);
+# ``description`` comes from the destination copywriter (copy_destino) since 2026-12-01.
 MTUR_ONLY = frozenset(
     {
         "description",
