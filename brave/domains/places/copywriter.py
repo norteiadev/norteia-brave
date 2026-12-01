@@ -63,14 +63,16 @@ WEB_SEARCH_TOOL: dict[str, Any] = {
 }
 
 # Cascade writer default — production reads AppConfig.atrativo_cascade_model (env
-# ATRATIVO_CASCADE_MODEL). Gemini 2.5 Flash, measured side by side on the same context
-# (docs/poc/gemini-viability.md §26): 3.3x cheaper per call than Haiku 4.5, 1.7x faster, fewer
-# drafts to the DLQ and fewer defects past the gate; 135/140 approved on the Parallel turbo
-# context (§29). The bare slug goes to Google AI Studio direct on the Flex tier (§30, ~$19 per
-# 10k against ~$33 on OpenRouter); "google/gemini-2.5-flash" routes the same model through
-# OpenRouter. Thinking stays off on both routes — on, it doubled cost and latency and brought
-# the only truncated replies.
-CASCADE_MODEL = "gemini-2.5-flash"
+# ATRATIVO_CASCADE_MODEL). Gemini 3.5 Flash-Lite since 2026-12-01 (user decision): Google routes
+# gemini-2.5-flash calls to it from that date, and the editorial validation and web source have
+# used it since 2026-11-24, so the whole lane runs on one model. The writer was chosen as Gemini
+# 2.5 Flash, measured side by side on the same context (docs/poc/gemini-viability.md §26): 3.3x
+# cheaper per call than Haiku 4.5, 1.7x faster, fewer drafts to the DLQ and fewer defects past
+# the gate; 135/140 approved on the Parallel turbo context (§29). The bare slug goes to Google AI
+# Studio direct on the Flex tier (§30); a "google/gemini-*" slug routes through OpenRouter (the
+# rollback). Thinking stays at its lowest on every route — on, it doubled cost and latency and
+# brought the only truncated replies; Gemini 3 takes thinkingLevel "minimal", not a budget of 0.
+CASCADE_MODEL = "gemini-3.5-flash-lite"
 
 COPYWRITER_SYSTEM = """Você é um copywriter especialista em turismo e conhecedor de destinos brasileiros, escrevendo para a Norteia, uma bússola confiável que orienta jornadas pelo Brasil real, com presença e propósito. Voz: inspiradora, humana, curiosa, prática e acolhedora, para um público inclusivo (famílias, casais, viajantes solo), nunca um único segmento.
 

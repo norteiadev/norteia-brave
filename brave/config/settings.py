@@ -635,10 +635,12 @@ class AppConfig(BaseSettings):
     # PARALLEL_SEARCH_MODE — turbo | fast | basic | advanced. turbo measured best on the 140
     # TA atrativos (135 approved vs 128 fast, p95 0.8 s, $0.001/request). Env-only.
     parallel_search_mode: str = "turbo"
-    # ATRATIVO_CASCADE_MODEL — the cascade writer. A bare "gemini-*" slug goes to Google AI
-    # Studio direct (BRAVE_LLM_GEMINI_API_KEY, Flex tier); "vendor/model" goes to OpenRouter,
-    # so "google/gemini-2.5-flash" is the rollback without a deploy. Env-only.
-    atrativo_cascade_model: str = "gemini-2.5-flash"
+    # ATRATIVO_CASCADE_MODEL — the cascade writer: gemini-3.5-flash-lite since 2026-12-01 (the
+    # model the validation and the web source use; Google routes gemini-2.5-flash to it from that
+    # date). A bare "gemini-*" slug goes to Google AI Studio direct (BRAVE_LLM_GEMINI_API_KEY,
+    # Flex tier); "vendor/model" goes to OpenRouter, so "google/gemini-2.5-flash" (or another
+    # "google/gemini-*") is the rollback without a deploy. Env-only.
+    atrativo_cascade_model: str = "gemini-3.5-flash-lite"
 
     # places_match_max_distance_km: Text-Search match radius (km) between the atrativo's
     # coordinates and a candidate Google place. The name threshold (rapidfuzz ≥85) is the
