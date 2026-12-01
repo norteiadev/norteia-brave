@@ -86,3 +86,12 @@ Tempo de agente: ~2–3 h + execução.
 1. Precedência: no destino, `mtur` vence `web_parallel`; no atrativo, vale a claim mais recente.
 2. Victor e Explorador entram como `mtur`. O Victor é da Norteia: é pesquisa interna, não de terceiros.
 3. Ordem F1 → F2 → F3, conduzida pela skill `work-task`.
+
+## Decisões do usuário (01/12, F1b)
+
+1. O questionário do Mtur não gera mais `how_to_get_there` de destino: 82% respondem só "Rodovia", e a resposta é autodeclarada. As respostas ficam na linha guardada, como contexto.
+2. A descrição de destino que vai para a API sai do copywriter de destino (fonte `copy_destino`, `scripts/destino_copy.py`), na voz da Norteia. O texto do Mtur vira `mtur_description`: fica no Brave, é contexto do copywriter e **nunca** vai para a API.
+3. `connectivity_level` do Mtur continua como está.
+4. No destino a precedência é `copy_destino` > `mtur` > o resto.
+5. O writer do cascade (atrativo e destino) é o Gemini 3.5 Flash-Lite.
+6. O `scripts/destino_copy.py --apply` é pago: só roda com o ok do usuário (G2). Não há beat nem task agendada.
