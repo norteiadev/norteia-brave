@@ -77,9 +77,57 @@ def test_a_cell_reference_past_the_last_excel_column_is_refused(tmp_path) -> Non
     _rewrite(p, bad, "xl/worksheets/sheet1.xml", sheet)
     with pytest.raises(m.SeedFileError, match="column"):
         m.read_rows(bad)
+    xfe = tmp_path / "xfe.xlsx"  # three letters, one past XFD
+    _rewrite(p, xfe, "xl/worksheets/sheet1.xml", sheet.replace(b"ZZZZZZ1", b"XFE1"))
+    with pytest.raises(m.SeedFileError, match="column"):
+        m.read_rows(xfe)
     ok = tmp_path / "xfd.xlsx"  # the last real column is fine
     _rewrite(p, ok, "xl/worksheets/sheet1.xml", sheet.replace(b"ZZZZZZ1", b"XFD1"))
     assert m.read_rows(ok) == []  # read fine: a header row and nothing below it
+
+
+def test_rows_with_only_a_far_column_cost_no_memory_and_cells_past_the_header_are_dropped(
+    tmp_path,
+) -> None:
+    """A few KB compressed of rows that each hold one cell at XFD must not become 16384 slots per
+    row: cells are kept sparse and only the header's columns reach a row."""
+    import tracemalloc
+
+    p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    far = "".join(
+        f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>a{i}</t></is></c>'
+        f'<c r="XFD{i}" t="inlineStr"><is><t>z</t></is></c></row>'
+        for i in range(2, 3002)
+    )
+    sheet = (
+        f'<worksheet xmlns="{ns}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is>'
+        f"</c></row>{far}</sheetData></worksheet>"
+    ).encode()
+    wide = tmp_path / "wide.xlsx"
+    _rewrite(p, wide, "xl/worksheets/sheet1.xml", sheet)
+
+    tracemalloc.start()
+    rows = m.read_rows(wide)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert len(rows) == 3000 and rows[0] == {"A": "a2"}  # the XFD cell is past the header: gone
+    assert peak < 30 * 1024 * 1024  # dense rows would need ~400 MB here
+
+
+def test_a_member_compressed_with_bzip2_or_lzma_is_refused(tmp_path) -> None:
+    """Only stored / deflate: ``zipfile`` inflates bzip2 and LZMA blocks without a size bound."""
+    p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
+    for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+        bad = tmp_path / f"c{method}.xlsx"
+        with zipfile.ZipFile(p) as zin, zipfile.ZipFile(bad, "w") as zout:
+            for info in zin.infolist():
+                comp = (
+                    method if info.filename == "xl/worksheets/sheet1.xml" else zipfile.ZIP_DEFLATED
+                )
+                zout.writestr(info.filename, zin.read(info), compress_type=comp)
+        with pytest.raises(m.SeedFileError, match="compression"):
+            m.read_rows(bad)
 
 
 def _ewkb_point(lon: float, lat: float, *, big: bool = False) -> str:

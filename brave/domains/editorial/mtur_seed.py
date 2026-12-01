@@ -53,11 +53,16 @@ class SeedFileError(ValueError):
 # -- xlsx reader -----------------------------------------------------------------------------
 
 
-# The spreadsheets are untrusted: a member is refused on its DECLARED uncompressed size (the zip's
-# central directory; ``zipfile`` stops reading at that size) before anything is inflated, and a cell
-# reference past Excel's last column (XFD) is refused before a row is allocated for it.
-MAX_MEMBER_BYTES = 200 * 1024 * 1024
+# The spreadsheets are untrusted. A member is refused before it is read when its DECLARED
+# uncompressed size (the zip's central directory) is over the cap, or when it is not stored /
+# deflate: ``zipfile`` reads a deflate member in bounded chunks and stops at the declared size, but
+# inflates a bzip2 / LZMA block whole, with no bound. The cap is low because sharedStrings.xml is
+# parsed whole (``ET.fromstring``). A row is kept sparse (column -> cell) and cut to the header's
+# columns, so a cell far to the right costs one entry, not a row as wide as it; a reference past
+# Excel's last column (XFD) is refused.
+MAX_MEMBER_BYTES = 50 * 1024 * 1024
 MAX_COLUMNS = 16384  # XFD
+_SAFE_COMPRESSION = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
 
 def _col_index(ref: str) -> int:
@@ -73,8 +78,13 @@ def _col_index(ref: str) -> int:
 
 
 def _member(zf: zipfile.ZipFile, name: str) -> str:
-    """``name`` after the size check (KeyError when absent, as ``zf.read``)."""
-    size = zf.getinfo(name).file_size
+    """``name`` after the compression and size checks (KeyError when absent, as ``zf.read``)."""
+    info = zf.getinfo(name)
+    if info.compress_type not in _SAFE_COMPRESSION:
+        raise SeedFileError(
+            f"{name}: compression {info.compress_type} refused (stored/deflate only)"
+        )
+    size = info.file_size
     if size > MAX_MEMBER_BYTES:
         raise SeedFileError(f"{name}: too large uncompressed ({size} bytes > {MAX_MEMBER_BYTES})")
     return name
@@ -108,7 +118,8 @@ def _sheet_path(zf: zipfile.ZipFile, sheet: str | None) -> str:
     return target.lstrip("/") if target.startswith("/") else f"xl/{target}"
 
 
-def _grid(path: Path, sheet: str | None) -> list[list[str]]:
+def _grid(path: Path, sheet: str | None) -> list[dict[int, str]]:
+    """The sheet's rows, each a sparse ``{column index: text}`` (empty cells left out)."""
     try:
         with zipfile.ZipFile(path) as zf:
             strings: list[str] = []
@@ -116,7 +127,7 @@ def _grid(path: Path, sheet: str | None) -> list[list[str]]:
                 strings = [
                     _text(si) for si in ET.fromstring(zf.read(_member(zf, "xl/sharedStrings.xml")))
                 ]
-            rows: list[list[str]] = []
+            rows: list[dict[int, str]] = []
             with zf.open(_member(zf, _sheet_path(zf, sheet))) as fh:
                 for _ev, row in ET.iterparse(fh, events=("end",)):
                     if row.tag != f"{_NS}row":
@@ -134,7 +145,7 @@ def _grid(path: Path, sheet: str | None) -> list[list[str]]:
                                 value = strings[int(value)] if int(value) < len(strings) else ""
                         if value != "" and c.get("r"):
                             cells[_col_index(c.get("r") or "")] = value
-                    rows.append([cells.get(i, "") for i in range(max(cells) + 1)] if cells else [])
+                    rows.append(cells)
                     row.clear()
             return rows
     except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
@@ -152,17 +163,17 @@ def read_rows(
     string (``12.0`` → ``12``), a repeated header keeps its first column."""
     grid = _grid(path, sheet)
     start = next(
-        (i for i, r in enumerate(grid) if (header_key in r if header_key else any(r))), None
+        (i for i, r in enumerate(grid) if (header_key in r.values() if header_key else r)), None
     )
     if start is None:
         return []
-    header = [h.strip() for h in grid[start]]
+    header: dict[str, int] = {}  # header text -> its (first) column; cells elsewhere are dropped
+    for i in sorted(grid[start]):
+        if (h := grid[start][i].strip()) and h not in header:
+            header[h] = i
     out: list[dict[str, str]] = []
     for raw in grid[start + 1 :]:
-        row: dict[str, str] = {}
-        for i, h in enumerate(header):
-            if h and h not in row:
-                row[h] = _plain(raw[i]) if i < len(raw) else ""
+        row = {h: _plain(raw.get(i, "")) for h, i in header.items()}
         if any(row.values()):
             out.append(row)
     return out
