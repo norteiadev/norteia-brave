@@ -291,6 +291,23 @@ def states_operational(text: str) -> bool:
     return bool(_VOLATILE_TIP.search(text) or _CONTACT.search(text))
 
 
+# How to get there, in a text that must not say it (the destination description): a numbered
+# road (BR-101, ES-060), a distance FROM a named place ("a 30 km de Colatina"; "40 km de praias"
+# is a measure), a numbered exit, "pegue a ...". A road's own name ("Rodovia do Sol") and a
+# departure point ("ponto de saída") are not instructions.
+_ACCESS = re.compile(
+    r"\b[A-Z]{2}-\d{2,3}\b"  # a numbered road, upper case as written
+    r"|\b\d+\s*km\s+(?:d[aeo]\s+)?(?:(?i:distância)\b|[A-ZÁÂÃÉÊÍÓÔÕÚÇ])"  # from a named place
+    r"|(?i:\bsaída\s+\d+|\bpegue\s+a\b)"
+)
+
+
+def states_access(text: str) -> bool:
+    """True when ``text`` gives an access instruction (road number, distance from a place,
+    exit, "pegue a"): operational data for a destination description."""
+    return bool(_ACCESS.search(text))
+
+
 def strip_volatile_tips(text: str) -> str:
     """``text`` minus every sentence that states a price, opening hours or a people limit."""
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())

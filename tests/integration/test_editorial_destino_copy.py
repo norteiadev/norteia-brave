@@ -202,6 +202,11 @@ def test_a_destination_with_mtur_rows_gets_a_description_that_reaches_the_payloa
         ("Os Pontões Capixabas abrem das 8h às 17h para quem quer caminhar.", "dado_operacional"),
         ("Ligue (27) 3333-4444 para reservar a visita aos Pontões Capixabas.", "dado_operacional"),
         ("", "vazio"),
+        # access instructions are operational data too
+        ("Siga pela BR-259 até Pancas e veja os Pontões Capixabas.", "dado_operacional"),
+        # 13 words in a row of the Mtur's own text: a copy, not a rewrite
+        ("Pancas tem a Pedra do Camelo e o Monumento Natural dos Pontões Capixabas, um convite.",
+         "copied"),
     ],
 )  # fmt: skip
 def test_a_text_the_gate_rejects_never_becomes_a_claim(session, text, motivo) -> None:

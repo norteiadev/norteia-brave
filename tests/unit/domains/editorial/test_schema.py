@@ -341,3 +341,35 @@ def test_the_mtur_description_is_context_never_a_pushed_column() -> None:
     assert errors == [] and [d.field for d in claim_drafts(entities[0])] == ["mtur_description"]
     assert "mtur_description" not in DESTINATION_PUSHED and "mtur_description" not in COLUMNS
     assert "description" in DESTINATION_PUSHED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Siga pela BR-101 e admire as serras.",
+        "Pela ES-060 o caminho margeia o mar.",
+        "Pancas fica a 30 km de Colatina.",
+        "Pegue a estrada de terra até o mirante.",
+        "Use a saída 120 da rodovia.",
+    ],
+)
+def test_access_instructions_are_operational_on_a_destination(text) -> None:
+    from brave.domains.editorial.schema import states_access
+
+    assert states_access(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "O município tem 40 km de praias e mar calmo.",
+        "A Rodovia do Sol margeia o litoral capixaba.",
+        "O ponto de saída dos passeios fica na praça.",
+        "A Pedra Azul chama para uma boa foto.",
+        "Os Pontões Capixabas desenham o horizonte.",
+    ],
+)
+def test_a_measure_a_road_name_or_a_departure_point_is_not_an_access_instruction(text) -> None:
+    from brave.domains.editorial.schema import states_access
+
+    assert not states_access(text)

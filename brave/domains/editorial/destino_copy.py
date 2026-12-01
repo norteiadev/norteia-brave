@@ -10,8 +10,9 @@ cascade as the atrativo copywriter (brave.domains.places.copywriter):
   3. input gate: a search that never names the town is dropped; with no Mtur text either, the
      model is not called (``sem_contexto``);
   4. one Gemini call, no tool (``destino_copy_model``, default the cascade writer's slug);
-  5. output gates: no operational data (price, hours, people limit, contact) and the groundedness
-     of the concrete claims against everything the model was given (brave.shared.grounding).
+  5. output gates: no operational data (price, hours, people limit, contact, access
+     instructions), no copy of the Mtur's own text (10+ words in a row: schema.is_copied), and
+     the groundedness of the concrete claims against everything the model was given.
 
 Storage reuses the editorial lane: one ``editorial_documents`` row per destination,
 ``copy://destino/<ibge>``, source ``copy_destino``; each run is a new version holding the whole
@@ -47,7 +48,7 @@ from brave.core.models import (
 from brave.domains.editorial.mtur_seed import SOURCE as MTUR_SOURCE
 from brave.domains.editorial.mtur_seed import URL_PREFIX as MTUR_PREFIX
 from brave.domains.editorial.mtur_seed import _get, clean
-from brave.domains.editorial.schema import states_operational
+from brave.domains.editorial.schema import is_copied, states_access, states_operational
 from brave.shared.exceptions import CostGuardError, ProviderBalanceError
 from brave.shared.grounding import (
     MIN_GROUNDEDNESS,
@@ -236,7 +237,7 @@ def build_prompt(target: Target, fontes: str) -> str:
 @dataclass(frozen=True)
 class Written:
     text: str  # the prose (or the rejected draft, kept for review)
-    verdict: str  # "ok" | sem_contexto | vazio | dado_operacional | nao_fundamentada
+    verdict: str  # "ok" | sem_contexto | vazio | dado_operacional | copied | nao_fundamentada
     prompt: str = ""
     groundedness: float | None = None
     search: dict[str, Any] | None = None
@@ -263,8 +264,11 @@ async def write(llm: Any, search: Any, target: Target, *, model: str) -> Written
     text = strip_dashes(raw or "")
     if not text:
         return Written("", "vazio", prompt, search=record)
-    if states_operational(text):
+    if states_operational(text) or states_access(text):
         return Written(text, "dado_operacional", prompt, search=record)
+    mtur_text = target.context.get(MTUR_TEXT, "")
+    if mtur_text and is_copied(text, mtur_text):
+        return Written(text, "copied", prompt, search=record)  # the Mtur's words, not a rewrite
     ratio = groundedness_ratio(text, prompt)
     if ratio < MIN_GROUNDEDNESS:
         return Written(text, "nao_fundamentada", prompt, ratio, record)
