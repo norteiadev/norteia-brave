@@ -166,15 +166,30 @@ def destino_target(session: Session, ibge: str) -> Target:
 
 
 def pending_destinos(session: Session, uf: str, *, limit: int | None = None) -> list[Target]:
-    """Destinations of ``uf`` with a Mtur seed row and no live ``copy_destino`` description, or
-    one written before the seed row last changed. By IBGE code."""
+    """Destinations of ``uf`` with a LIVE Mtur seed row (a retired one has only superseded
+    claims) whose description is not up to date, by IBGE code:
+
+      - up to date: the live ``copy_destino`` claim was created after the seed row last changed
+        (a rejected attempt is a new version, never that claim: it hides no seed change);
+      - rejected for this seed version (the last attempt failed a gate after the seed row last
+        changed): waits for the next seed change instead of paying the search again.
+    """
     uf = uf.upper()
+    live_seed = (
+        select(EditorialClaim.id)
+        .where(
+            EditorialClaim.document_url == EditorialDocument.url,
+            EditorialClaim.superseded_at.is_(None),
+        )
+        .exists()
+    )
     seeds = session.scalars(
         select(EditorialDocument)
         .where(
             EditorialDocument.source == MTUR_SOURCE,
             EditorialDocument.uf == uf,
             EditorialDocument.url.like(f"{SEED_PREFIX}%"),
+            live_seed,
         )
         .order_by(EditorialDocument.url)
     ).all()
@@ -186,19 +201,24 @@ def pending_destinos(session: Session, uf: str, *, limit: int | None = None) -> 
             )
         )
     }
-    live = set(
-        session.scalars(
-            select(EditorialClaim.document_url).where(
-                EditorialClaim.source == SOURCE, EditorialClaim.status != "superseded"
+    described: dict[str, datetime] = {
+        url: made
+        for url, made in session.execute(
+            select(EditorialClaim.document_url, EditorialClaim.created_at).where(
+                EditorialClaim.source == SOURCE, EditorialClaim.superseded_at.is_(None)
             )
         )
-    )
+    }
     out: list[Target] = []
     for seed in seeds:
         ibge = seed.url.rsplit("/", 1)[1]
-        copy = copies.get(f"{URL_PREFIX}{ibge}")
-        if copy is not None and copy.url in live and copy.fetched_at >= seed.fetched_at:
-            continue
+        url = f"{URL_PREFIX}{ibge}"
+        made = described.get(url)
+        if made is not None and made >= seed.fetched_at:
+            continue  # the live description is newer than the seed row
+        copy = copies.get(url)
+        if copy is not None and copy.error is not None and copy.fetched_at >= seed.fetched_at:
+            continue  # rejected for this seed version: not paid again until it changes
         out.append(destino_target(session, ibge))
         if limit is not None and len(out) >= limit:
             break
@@ -338,6 +358,7 @@ def _store(session: Session, t: Target, written: Written, *, model: str, today: 
             evidence=_evidence(written),
             published_time=today,
             status="matched",
+            created_at=now,  # pending_destinos' up-to-date marker: the real instant
         )  # fmt: skip
     )
 

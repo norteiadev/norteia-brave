@@ -105,9 +105,28 @@ def mtur_doc(s, url: str, row: dict, *, fetched: datetime | None = None) -> Edit
 
 
 def seed(s, ibge=IBGE, row=None, **kw) -> EditorialDocument:
-    return mtur_doc(
-        s, f"mtur://destinos_seed/{ibge}", row or {**SEED_ROW, "codigo_ibge": ibge}, **kw
+    """The Mtur seed document of ``ibge`` with a live claim (as the importer leaves it)."""
+    d = mtur_doc(s, f"mtur://destinos_seed/{ibge}", row or {**SEED_ROW, "codigo_ibge": ibge}, **kw)
+    s.add(
+        EditorialClaim(
+            id=uuid.uuid4(),
+            document_url=d.url,
+            source="mtur",
+            entity_kind="destino",
+            entity_name="Pancas",
+            municipio_text="Pancas",
+            canonical_key=ibge,
+            match_method="direct",
+            field="offer_type",
+            value="main",
+            stability="estavel",
+            evidence="x",
+            published_time=d.published_time,
+            status="matched",
+        )  # fmt: skip
     )
+    s.flush()
+    return d
 
 
 class FakeSearch:
@@ -264,6 +283,50 @@ def test_a_newer_mtur_row_makes_the_destination_pending_again(session) -> None:
     d.fetched_at = datetime.now(UTC) + timedelta(minutes=1)  # the Mtur row changed after the copy
     session.flush()
     assert [t.ibge for t in dc.pending_destinos(session, UF)] == [IBGE, OTHER]
+
+
+def test_a_retired_seed_row_is_not_a_candidate(session) -> None:
+    """A seed row that left the file has its claims superseded (the importer never deletes):
+    its destination is not described from it."""
+    d = seed(session)
+    seed(session, OTHER)
+    now = datetime.now(UTC)
+    for c in session.scalars(select(EditorialClaim).where(EditorialClaim.document_url == d.url)):
+        c.status, c.superseded_at, c.superseded_from_status = "superseded", now, c.status
+    session.flush()
+    assert [t.ibge for t in dc.pending_destinos(session, UF)] == [OTHER]
+
+
+def test_a_rejected_destination_is_not_paid_again_until_its_seed_changes(session) -> None:
+    d = seed(session, fetched=datetime.now(UTC) - timedelta(days=2))
+    rejected = FakeLLM("Fundada em 1872 por Joaquim Ferreira Lima.")
+    run(session, rejected, FakeSearch(), dc.pending_destinos(session, UF))
+    assert dc.pending_destinos(session, UF) == []  # rejected for this seed version
+
+    d.fetched_at = datetime.now(UTC) + timedelta(minutes=1)  # the Mtur row changed
+    session.flush()
+    assert [t.ibge for t in dc.pending_destinos(session, UF)] == [IBGE]
+
+
+def test_a_rejected_run_does_not_hide_a_seed_change_from_an_older_description(session) -> None:
+    """The description is up to date when the live claim is newer than the seed row; a rejected
+    attempt (a new version) is not that claim. Once rejected for the new seed, it waits for the
+    next seed change before paying again."""
+    d = seed(session, fetched=datetime.now(UTC) - timedelta(days=2))
+    run(session, FakeLLM(), FakeSearch(), dc.pending_destinos(session, UF))  # a description
+    (described,) = live_claims(session, f"copy://destino/{IBGE}")
+    described.created_at = datetime.now(UTC) - timedelta(days=1)  # written yesterday...
+    d.fetched_at = datetime.now(UTC) - timedelta(hours=1)  # ...the seed changed an hour ago
+    session.flush()
+    assert [t.ibge for t in dc.pending_destinos(session, UF)] == [IBGE]
+
+    target = dc.destino_target(session, IBGE)
+    run(session, FakeLLM("Fundada em 1872 por Joaquim Ferreira Lima."), FakeSearch(), [target])
+    assert dc.pending_destinos(session, UF) == []  # not paid again for the same seed
+
+    d.fetched_at = datetime.now(UTC) + timedelta(minutes=5)  # and changes again
+    session.flush()
+    assert [t.ibge for t in dc.pending_destinos(session, UF)] == [IBGE]
 
 
 GEMINI_URL = (
