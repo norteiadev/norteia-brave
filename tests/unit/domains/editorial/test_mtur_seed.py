@@ -6,6 +6,7 @@ Pure seams: the xlsx reader and the five row parsers. Fixtures are tiny xlsx wri
 from __future__ import annotations
 
 import struct
+import zipfile
 
 import pytest
 
@@ -37,6 +38,48 @@ def test_reader_gives_dict_rows_keeps_blank_cells_aligned_and_picks_the_sheet(tm
     bad.write_bytes(b"not a zip")
     with pytest.raises(m.SeedFileError):
         m.read_rows(bad)
+
+
+def _rewrite(src, dst, member: str, data: bytes) -> None:
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info, data if info.filename == member else zin.read(info))
+
+
+def test_a_member_declaring_a_huge_uncompressed_size_is_refused_before_it_is_read(tmp_path) -> None:
+    """Untrusted file: a zip bomb must not be inflated. The central directory is forged to
+    declare 300 MB for the sheet; the reader refuses it on the declared size alone."""
+    p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
+    blob = bytearray(p.read_bytes())
+    entry = blob.find(b"PK\x01\x02", blob.find(b"xl/worksheets/sheet1.xml") - 200)
+    while blob[entry + 46 : entry + 46 + 24] != b"xl/worksheets/sheet1.xml":
+        entry = blob.find(b"PK\x01\x02", entry + 4)
+    blob[entry + 24 : entry + 28] = struct.pack("<I", 300 * 1024 * 1024)  # uncompressed size
+    forged = tmp_path / "bomb.xlsx"
+    forged.write_bytes(bytes(blob))
+    assert (
+        zipfile.ZipFile(forged).getinfo("xl/worksheets/sheet1.xml").file_size > m.MAX_MEMBER_BYTES
+    )
+    with pytest.raises(m.SeedFileError, match="too large"):
+        m.read_rows(forged)
+
+
+def test_a_cell_reference_past_the_last_excel_column_is_refused(tmp_path) -> None:
+    """XFD (16384) is Excel's last column; "ZZZZZZ1" would make the reader allocate a row of
+    hundreds of millions of cells."""
+    p = write_xlsx(tmp_path / "a.xlsx", {"S": [["A"], ["1"]]})
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    sheet = (
+        f'<worksheet xmlns="{ns}"><sheetData><row r="1">'
+        '<c r="ZZZZZZ1" t="inlineStr"><is><t>x</t></is></c></row></sheetData></worksheet>'
+    ).encode()
+    bad = tmp_path / "wide.xlsx"
+    _rewrite(p, bad, "xl/worksheets/sheet1.xml", sheet)
+    with pytest.raises(m.SeedFileError, match="column"):
+        m.read_rows(bad)
+    ok = tmp_path / "xfd.xlsx"  # the last real column is fine
+    _rewrite(p, ok, "xl/worksheets/sheet1.xml", sheet.replace(b"ZZZZZZ1", b"XFD1"))
+    assert m.read_rows(ok) == []  # read fine: a header row and nothing below it
 
 
 def _ewkb_point(lon: float, lat: float, *, big: bool = False) -> str:

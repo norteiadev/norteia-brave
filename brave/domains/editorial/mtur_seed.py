@@ -53,11 +53,31 @@ class SeedFileError(ValueError):
 # -- xlsx reader -----------------------------------------------------------------------------
 
 
+# The spreadsheets are untrusted: a member is refused on its DECLARED uncompressed size (the zip's
+# central directory; ``zipfile`` stops reading at that size) before anything is inflated, and a cell
+# reference past Excel's last column (XFD) is refused before a row is allocated for it.
+MAX_MEMBER_BYTES = 200 * 1024 * 1024
+MAX_COLUMNS = 16384  # XFD
+
+
 def _col_index(ref: str) -> int:
+    letters = "".join(c for c in ref if c.isalpha())
+    if len(letters) > 3:
+        raise SeedFileError(f"cell {ref[:20]!r}: column past XFD")
     n = 0
-    for ch in (c for c in ref if c.isalpha()):
+    for ch in letters:
         n = n * 26 + (ord(ch.upper()) - 64)
+    if n > MAX_COLUMNS:
+        raise SeedFileError(f"cell {ref[:20]!r}: column past XFD")
     return n - 1
+
+
+def _member(zf: zipfile.ZipFile, name: str) -> str:
+    """``name`` after the size check (KeyError when absent, as ``zf.read``)."""
+    size = zf.getinfo(name).file_size
+    if size > MAX_MEMBER_BYTES:
+        raise SeedFileError(f"{name}: too large uncompressed ({size} bytes > {MAX_MEMBER_BYTES})")
+    return name
 
 
 def _text(node: ET.Element) -> str:
@@ -65,7 +85,7 @@ def _text(node: ET.Element) -> str:
 
 
 def _sheet_path(zf: zipfile.ZipFile, sheet: str | None) -> str:
-    book = ET.fromstring(zf.read("xl/workbook.xml"))
+    book = ET.fromstring(zf.read(_member(zf, "xl/workbook.xml")))
     sheets = book.findall(f"{_NS}sheets/{_NS}sheet")
     if not sheets:
         raise SeedFileError("workbook without sheets")
@@ -78,7 +98,7 @@ def _sheet_path(zf: zipfile.ZipFile, sheet: str | None) -> str:
                 f"sheet {sheet!r} not found (have: {[s.get('name') for s in sheets]})"
             )
     rid = chosen.get(f"{_REL_NS}id")
-    rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+    rels = ET.fromstring(zf.read(_member(zf, "xl/_rels/workbook.xml.rels")))
     target = next(
         (r.get("Target") for r in rels.findall(f"{_PKG_REL_NS}Relationship") if r.get("Id") == rid),
         None,
@@ -93,9 +113,11 @@ def _grid(path: Path, sheet: str | None) -> list[list[str]]:
         with zipfile.ZipFile(path) as zf:
             strings: list[str] = []
             if "xl/sharedStrings.xml" in zf.namelist():
-                strings = [_text(si) for si in ET.fromstring(zf.read("xl/sharedStrings.xml"))]
+                strings = [
+                    _text(si) for si in ET.fromstring(zf.read(_member(zf, "xl/sharedStrings.xml")))
+                ]
             rows: list[list[str]] = []
-            with zf.open(_sheet_path(zf, sheet)) as fh:
+            with zf.open(_member(zf, _sheet_path(zf, sheet))) as fh:
                 for _ev, row in ET.iterparse(fh, events=("end",)):
                     if row.tag != f"{_NS}row":
                         continue
@@ -117,6 +139,8 @@ def _grid(path: Path, sheet: str | None) -> list[list[str]]:
             return rows
     except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
         raise SeedFileError(f"{path.name}: not a readable xlsx ({exc})") from exc
+    except SeedFileError as exc:
+        raise SeedFileError(f"{path.name}: {exc}") from exc
 
 
 def read_rows(
