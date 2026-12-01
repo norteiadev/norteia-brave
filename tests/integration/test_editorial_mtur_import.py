@@ -400,3 +400,32 @@ def test_the_summary_names_each_file_and_an_unreadable_or_unknown_one_is_not_fat
     unreadable = next(r for r in reports if r.name == "Municipios 26-75.xlsx")
     assert any(k.startswith("arquivo ilegível") for k in unreadable.skipped)
     assert mtur_seed.render(reports, apply=True).startswith("mtur seed import — APPLY")
+
+
+def test_values_outside_the_api_limits_are_counted_per_column_and_a_row_is_skipped_once(
+    session, tmp_path
+) -> None:
+    root = build(tmp_path / "d")
+    long = "x" * 2001  # the API's (and the schema's) limit for a text column is 2000
+    write_xlsx(
+        root / "Victor" / "Municipios 1 - 25.xlsx",
+        {
+            "Sheet1": [
+                VICTOR_HEAD,
+                # two bad values, nothing else: ONE skipped row, both columns named
+                ["Pedra do Frade", long, long, "", "", "Pancas", UF, PANCAS],
+                # two bad values and a good one: the row is written with the good one
+                ["Gruta Azul", long, long, "Gratuito", "", "Pancas", UF, PANCAS],
+            ]
+        },
+    )
+    reports = mtur_seed.import_dir(session, root, apply=False)
+    victor = next(r for r in reports if r.name == "Municipios 1 - 25.xlsx")
+
+    assert dict(victor.skipped) == {"sem campo aproveitável": 1}
+    assert dict(victor.invalid) == {"how_to_get_there": 2, "local_infrastructure": 2}
+    assert victor.new == 1 and dict(victor.claims) == {"price": 1, "free_entry": 1}
+    text = mtur_seed.render(reports, apply=False)
+    assert (
+        "values outside the API limits: {'how_to_get_there': 2, 'local_infrastructure': 2}" in text
+    )

@@ -565,7 +565,10 @@ class FileReport:
     kind: str = "ignorado"
     rows: int = 0
     claims: Counter[str] = field(default_factory=Counter)  # column -> claims it would write
-    skipped: Counter[str] = field(default_factory=Counter)  # reason -> rows
+    skipped: Counter[str] = field(default_factory=Counter)  # reason -> rows left out whole
+    # column -> rows whose value for it was outside the API's limits (dropped; the row's other
+    # columns still go: the row is skipped only when nothing is left)
+    invalid: Counter[str] = field(default_factory=Counter)
     no_municipio: int = 0  # rows naming a municipality the table does not know
     new: int = 0  # documents (rows) never seen
     changed: int = 0  # documents whose row changed: a new version
@@ -582,6 +585,9 @@ class _Entry:
     digest: str
 
 
+_DROPPED = re.compile(r"dropped (\w+):")  # parse_extraction's error line for one dropped column
+
+
 def _entries(spec: Spec, path: Path, munis: Municipios, report: FileReport) -> Iterator[_Entry]:
     seen: set[str] = set()
     for row in read_rows(path, sheet=spec.sheet, header_key=spec.header_key):
@@ -596,8 +602,8 @@ def _entries(spec: Spec, path: Path, munis: Municipios, report: FileReport) -> I
         drafts, errors = finalize(
             spec.kind, who.name, spec.parse(row), evidence=f"mtur: {path.name}"
         )
-        if errors:
-            report.skipped["valor fora dos limites da API"] += len(errors)
+        for column in {m.group(1) for e in errors if (m := _DROPPED.search(e))}:
+            report.invalid[column] += 1
         if not drafts:
             report.skipped["sem campo aproveitável"] += 1
             continue
@@ -750,5 +756,6 @@ def render(reports: list[FileReport], *, apply: bool) -> str:
             f"  documents: {r.new} new, {r.changed} changed, {r.unchanged} unchanged, {r.retired} retired"
         )
         lines.append(f"  skipped: {dict(sorted(r.skipped.items())) or '-'}")
+        lines.append(f"  values outside the API limits: {dict(sorted(r.invalid.items())) or '-'}")
         lines.append(f"  rows without a known municipality: {r.no_municipio}")
     return "\n".join(lines)
