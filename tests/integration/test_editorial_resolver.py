@@ -504,3 +504,50 @@ def test_a_destination_with_no_pushable_field_gets_no_outbox_row(session) -> Non
         session.scalars(select(EditorialDestination).where(EditorialDestination.uf == UF)).all()
         == []
     )
+
+
+def test_commit_false_leaves_the_resolution_in_the_callers_transaction(db_engine) -> None:
+    """``resolve_uf`` commits by default (the task relies on it). ``commit=False`` only flushes:
+    another connection sees nothing, and the caller's rollback undoes it all (the dry run of
+    scripts/editorial_resolve.py). A real session here, not the SAVEPOINT fixture, so a commit
+    would really persist; the finally cleans the test base if one ever slips through."""
+    from sqlalchemy import delete
+
+    uf, ibge = "ZY", "9980001"
+    s = Session(bind=db_engine)
+    try:
+        s.add(Municipio(ibge_code=ibge, nome="Pancas", uf=uf, lat=LAT, lng=LON))
+        d = EditorialDocument(
+            url="https://www.viagensecaminhos.com/zy-commit-false/", source="viagensecaminhos",
+            uf=uf, content_hash="zy".ljust(64, "0"), body_text="x", published_time=date(2020, 2, 17),
+            kml_points=[], extracted_at=datetime.now(UTC),
+        )  # fmt: skip
+        s.add(d)
+        s.flush()
+        claim(s, d, "tips", "Chegue cedo.", kind="destino", name="Pancas", municipio="Pancas")
+
+        result = resolve_uf(s, uf, today=EARLY, commit=False)
+
+        assert result.destinations_changed == 1
+        assert s.get(EditorialDestination, f"ibge:{uf}:{ibge}") is not None  # visible inside
+        with db_engine.connect() as other:
+            assert (
+                other.execute(
+                    select(EditorialDestination.source_ref).where(EditorialDestination.uf == uf)
+                ).all()
+                == []
+            )  # not committed
+        s.rollback()
+        assert (
+            s.scalars(select(EditorialDestination).where(EditorialDestination.uf == uf)).all() == []
+        )
+    finally:
+        s.rollback()
+        s.close()
+        with db_engine.begin() as conn:  # test-base hygiene only if a commit slipped through
+            conn.execute(delete(EditorialDestination).where(EditorialDestination.uf == uf))
+            conn.execute(
+                delete(EditorialClaim).where(EditorialClaim.document_url.like("%zy-commit-false%"))
+            )
+            conn.execute(delete(EditorialDocument).where(EditorialDocument.uf == uf))
+            conn.execute(delete(Municipio).where(Municipio.uf == uf))

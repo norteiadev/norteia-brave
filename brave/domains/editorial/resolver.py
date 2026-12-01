@@ -192,10 +192,16 @@ def resolve_uf(
     *,
     today: date | None = None,
     sources: Collection[str] | None = None,
+    commit: bool = True,
 ) -> ResolveResult:
     """``sources`` limits the resolution to the claims of those document sources (None = every
     source). Claims of another source keep their status and stop backing any value: an
-    attraction or destination only they backed is cleared (never deleted)."""
+    attraction or destination only they backed is cleared (never deleted).
+
+    COMMITS by default: what it writes (normalized["editorial"], editorial_destinations) is the
+    outbox the beats push to norteia-api. ``commit=False`` only flushes, so the caller's rollback
+    undoes it (scripts/editorial_resolve.py's dry run) — and a "test" or "check" that calls it
+    without that flag is a real write (the 2026-12-01 incident)."""
     uf = uf.upper()
     today = today or date.today()
     result = ResolveResult()
@@ -333,7 +339,10 @@ def resolve_uf(
             stale.updated_at = datetime.now(UTC)
             result.destinations_changed += 1
 
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     logger.info(
         "editorial_resolved", uf=uf, claims=result.claims, written=result.attractions_written,
         cleared=result.attractions_cleared, destinations=result.destinations_changed,
