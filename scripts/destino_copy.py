@@ -3,10 +3,15 @@
 One Parallel search + one Gemini call per destination of the UF that has a Mtur seed row and no
 live description (or one older than its Mtur row): brave.domains.editorial.destino_copy. A dry run
 (the default) only reads the database and prints the destinations, their contexts and the
-estimated cost; --apply is PAID, needs RUN_REAL_EXTERNALS and the user's ok, then re-resolves the
-UF so the descriptions reach the destination outbox. No beat, no scheduled task.
+estimated cost; --apply is PAID, needs RUN_REAL_EXTERNALS and the user's ok, and writes ONLY the
+copy_destino documents, versions and claims. No beat, no scheduled task.
+
+It never resolves: the resolver commits and fills the destination outbox the beat pushes (the
+2026-12-01 incident), so that is a separate, explicit step, dry run first:
 
     python scripts/destino_copy.py --uf ES [--limit N] [--apply]
+    python scripts/editorial_resolve.py --uf ES            # the outbox diff, nothing written
+    python scripts/editorial_resolve.py --uf ES --apply    # writes; the push is the next gate
 """
 
 from __future__ import annotations
@@ -20,7 +25,6 @@ from brave.clients.factory import clients_for
 from brave.clients.llm import gemini_is_priced
 from brave.config.settings import AppConfig
 from brave.domains.editorial.destino_copy import LANE, fill, pending_destinos
-from brave.domains.editorial.resolver import resolve_uf
 from brave.tasks.pipeline import _get_session, _load_config, _using
 
 SHOWN_CONTEXTS = 3  # full contexts printed; the rest one line each
@@ -78,7 +82,10 @@ def main(argv: list[str] | None = None) -> int:
             f"\nwritten {result.written}, rejected {dict(result.rejected)}, "
             f"failed {result.failed} (of {result.destinos} searched)"
         )
-        resolve_uf(session, uf, sources=cfg.editorial_sources)
+        print(
+            f"next step (nothing resolved here): python scripts/editorial_resolve.py --uf {uf} "
+            "(dry run), then --apply"
+        )
         return 0
     finally:
         session.rollback()

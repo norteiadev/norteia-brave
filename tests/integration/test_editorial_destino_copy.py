@@ -328,3 +328,48 @@ def test_real_clients_go_through_the_cost_guard_and_llm_generations(session, rea
     with pytest.raises(CostGuardError):
         run(session, llm, search, [dc.destino_target(session, OTHER)])
     assert session.get(EditorialDocument, f"copy://destino/{OTHER}") is None
+
+
+def test_the_script_apply_writes_only_copy_destino_rows_never_the_destination_outbox(
+    session, monkeypatch, capsys
+) -> None:
+    """Incident 2026-12-01: resolve_uf commits, and a resolve run by surprise filled the outbox
+    the beat pushed. --apply stores documents, versions and claims; resolving is a separate,
+    explicit step (scripts/editorial_resolve.py)."""
+    import importlib.util
+    from pathlib import Path
+
+    from brave.config.settings import AppConfig
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / "destino_copy.py"
+    spec = importlib.util.spec_from_file_location("destino_copy_script_apply", path)
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+
+    class Bag:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def llm(self, lane, session=None):
+            return FakeLLM()
+
+        def parallel(self):
+            return FakeSearch()
+
+    seed(session)
+    monkeypatch.setattr(cli, "_get_session", lambda: (session, None))
+    monkeypatch.setattr(cli, "_effective_config", lambda s: AppConfig(run_real_externals=True))
+    monkeypatch.setattr(cli, "clients_for", lambda cfg: Bag())
+
+    assert cli.main(["--uf", UF, "--apply"]) == 0
+
+    assert live_claims(session, f"copy://destino/{IBGE}")  # the description claim was written
+    outbox = session.scalars(
+        select(EditorialDestination).where(EditorialDestination.uf == UF)
+    ).all()
+    assert outbox == []  # ...and nothing reached the destination outbox
+    out = capsys.readouterr().out
+    assert "scripts/editorial_resolve.py --uf ZZ" in out  # the next, explicit step
