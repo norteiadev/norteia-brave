@@ -29,13 +29,14 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from brave.clients.base import DEFAULT_ANTHROPIC_MODEL
-from brave.domains.places.grounding import (
+from brave.shared.exceptions import CostGuardError, ProviderBalanceError
+from brave.shared.grounding import (
     MIN_GROUNDEDNESS,
     groundedness_ratio,
     menciona,
     menciona_municipio,
 )
-from brave.shared.exceptions import CostGuardError, ProviderBalanceError
+from brave.shared.grounding import strip_dashes as _strip_dashes
 
 if TYPE_CHECKING:
     from brave.clients.base import LLMClientProtocol
@@ -110,21 +111,6 @@ PROIBIÇÕES:
 - Sem títulos, sem emojis, sem listas, sem markdown. Prosa corrida.
 
 Retorne APENAS a descrição final, sem comentários, sem preâmbulo."""
-
-
-def _strip_dashes(text: str) -> str:
-    """Remove em-dash / en-dash the model may emit despite the prompt.
-
-    Replaces "word — word" style separators with a comma+space, and any bare dash with a
-    space, then collapses the double spaces that leaves. Deterministic belt-and-suspenders:
-    prompt instructions are not reliably obeyed.
-    """
-    # " — " (spaced separator) → ", "  ; bare — / – → " "
-    out = text.replace(" — ", ", ").replace(" – ", ", ")
-    out = out.replace("—", " ").replace("–", " ")
-    while "  " in out:
-        out = out.replace("  ", " ")
-    return out.strip()
 
 
 # Closing instruction per mode. The web_search one asks the model to search; in the cascade
