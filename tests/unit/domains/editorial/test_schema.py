@@ -291,3 +291,40 @@ def test_the_tool_description_states_the_api_limits_and_enum() -> None:
         assert f"{column}: até {rule} caracteres" in text
     assert "pace_profile: lento | equilibrado | intenso" in text
     assert "free_entry: sim | não" in text and "seasonality" in text and ";" in text
+
+
+# -- columns only the ``mtur`` source fills (the API accepts them; the LLM never writes them) --
+
+MTUR_COLUMNS = ("description", "offer_type", "latitude", "longitude", "estimated_hotel_capacity")
+
+
+def test_mtur_destination_columns_travel_with_the_api_limits() -> None:
+    for column in MTUR_COLUMNS:
+        assert column in DESTINATION_PUSHED
+    entity = _entity(
+        "destino",
+        description="Texto longo da descrição.",
+        offer_type="main",
+        latitude=-12.97,
+        longitude=-38.5,
+        estimated_hotel_capacity=1349,
+    )
+    entities, errors = parse_extraction({"entities": [entity]})
+    assert errors == []
+    assert [d.field for d in claim_drafts(entities[0])] == list(MTUR_COLUMNS)
+    for bad in (
+        {"offer_type": "principal"},  # the API enum is main|complementary|support
+        {"latitude": 91.0},
+        {"longitude": -181.0},
+        {"estimated_hotel_capacity": -1},
+    ):
+        entities, errors = parse_extraction({"entities": [_entity("destino", tips="Ok.", **bad)]})
+        assert len(errors) == 1 and list(bad)[0] in errors[0]
+        assert [d.field for d in claim_drafts(entities[0])] == ["tips"]
+
+
+def test_the_extraction_tool_cannot_name_a_mtur_column() -> None:
+    from brave.domains.editorial.schema import COLUMNS, wire_rules
+
+    assert not set(MTUR_COLUMNS) & set(COLUMNS)
+    assert "latitude" not in wire_rules() and "offer_type" not in wire_rules()

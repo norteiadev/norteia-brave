@@ -73,3 +73,14 @@ def test_the_same_column_can_be_perishable_for_one_kind_only() -> None:
     assert not needs_validation("destino", "accessibility", date(2020, 1, 1), TODAY)
     assert needs_validation("destino", "estimated_spending_range", date(2020, 1, 1), TODAY)
     assert not needs_validation("atrativo", "estimated_spending_range", date(2020, 1, 1), TODAY)
+
+
+def test_the_mtur_source_is_exempt_on_a_destination_only() -> None:
+    old = date(2025, 12, 4)  # the Mtur RAW report, well over a year before TODAY below
+    today = date(2027, 1, 10)
+    for field in ("how_to_get_there", "connectivity_level", "tips"):
+        assert needs_validation("destino", field, old, today)  # any other source: validated
+        assert needs_validation("destino", field, old, today, source="web_parallel")
+        assert not needs_validation("destino", field, old, today, source="mtur")
+    # an attraction of the same source keeps the rule
+    assert needs_validation("atrativo", "how_to_get_there", old, today, source="mtur")

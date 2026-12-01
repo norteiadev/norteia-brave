@@ -213,5 +213,5 @@ def test_the_web_source_is_off_by_default_and_only_the_web_backs_values() -> Non
     cfg = AppConfig()
     assert cfg.editorial_web_enabled is False
     assert cfg.editorial_web_ufs == []  # nothing runs until a UF is allowlisted
-    assert cfg.editorial_sources == ["web_parallel"]  # the blog is no longer used
+    assert cfg.editorial_sources == ["web_parallel", "mtur"]  # the blog is no longer used
     assert gemini_is_priced(cfg.editorial_web_model_slug)

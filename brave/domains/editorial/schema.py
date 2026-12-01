@@ -41,6 +41,8 @@ def _clip(v: Any) -> Any:
 
 Text = _short(2000)
 Seasons = Annotated[list[_short(300)], Field(min_length=1, max_length=12)]
+Latitude = Annotated[float, Field(ge=-90, le=90)]
+Longitude = Annotated[float, Field(ge=-180, le=180)]
 
 
 class Fact[T](BaseModel):
@@ -63,6 +65,13 @@ class DestinoFields(BaseModel):
     predominant_audience_profile: Fact[_short(200)] | None = None
     pace_profile: Fact[Literal["lento", "equilibrado", "intenso"]] | None = None
     connectivity_level: Fact[_short(50)] | None = None
+    # Filled only by the ``mtur`` source (mtur_seed.py), never by the extraction model: see
+    # ``MTUR_ONLY`` — the API's own limits and enum, so a bad value is dropped here.
+    description: Fact[Text] | None = None
+    offer_type: Fact[Literal["main", "complementary", "support"]] | None = None
+    latitude: Fact[Latitude] | None = None
+    longitude: Fact[Longitude] | None = None
+    estimated_hotel_capacity: Fact[Annotated[int, Field(ge=0)]] | None = None
 
     @field_validator("seasonality", mode="before")
     @classmethod
@@ -167,6 +176,11 @@ VOLATILE_FIELDS = frozenset(
         "safety_alerts",
     }  # fmt: skip
 )
+# Destination columns only the ``mtur`` source writes (spreadsheets). Not offered to the
+# extraction model (``COLUMNS``): a blog post must not fill a coordinate or a description.
+MTUR_ONLY = frozenset(
+    {"description", "offer_type", "latitude", "longitude", "estimated_hotel_capacity"}
+)
 # Stored, pushed: every stable attraction column, and every stable destination column.
 ATTRACTION_PUSHED: tuple[str, ...] = EDITORIAL_ATTRACTION_FIELDS
 DESTINATION_PUSHED: tuple[str, ...] = tuple(
@@ -208,9 +222,20 @@ PERENNIAL_FIELDS = frozenset(
 MAX_POST_AGE = timedelta(days=365)
 
 
-def needs_validation(kind: str, field: str, published: date | None, today: date) -> bool:
+# The official source for DESTINATIONS (user decision G1, 01/12/2026): the Mtur renews its survey
+# yearly, so on a destination its claims (a) win a column over any other source (resolver) and
+# (b) are exempt from the age rule below. An attraction from the same source keeps both rules:
+# the most recent claim wins, and a perishable one over a year old waits for the web check.
+OFFICIAL_SOURCE = "mtur"
+
+
+def needs_validation(
+    kind: str, field: str, published: date | None, today: date, source: str | None = None
+) -> bool:
     """True when the fact is perishable and its post is more than a year old (an undated post
     counts as old: nothing shows it is fresh)."""
+    if kind == "destino" and source == OFFICIAL_SOURCE:
+        return False
     if field not in PERISHABLE_FIELDS.get(kind, frozenset()):
         return False
     return published is None or today - published > MAX_POST_AGE
@@ -341,7 +366,7 @@ def claim_drafts(entity: DestinoEntity | AtrativoEntity) -> list[ClaimDraft]:
 # and ``parse_extraction`` applies the API's limits and enum to it as before.
 
 COLUMNS: tuple[str, ...] = tuple(
-    sorted(set(DestinoFields.model_fields) | set(AtrativoFields.model_fields))
+    sorted((set(DestinoFields.model_fields) | set(AtrativoFields.model_fields)) - MTUR_ONLY)
 )
 
 
@@ -388,6 +413,8 @@ def wire_rules() -> str:
     for model in (DestinoFields, AtrativoFields):
         schema = model.model_json_schema()
         for column, prop in schema["properties"].items():
+            if column in MTUR_ONLY:
+                continue
             ref = next((a["$ref"] for a in prop.get("anyOf", []) if "$ref" in a), None)
             if ref is None:
                 continue

@@ -571,7 +571,8 @@ class AppConfig(BaseSettings):
     # editorial_sources: the document sources whose claims the resolver turns into values (and
     # so into the push). Since 2026-11-24 only the web source: the blog (viagensecaminhos)
     # blocks crawlers and is no longer used — its claims stay in Brave, they just back nothing.
-    editorial_sources: list[str] = ["web_parallel"]
+    # ``mtur`` (the seed spreadsheets, scripts/mtur_seed_import.py) joined on 2026-12-01.
+    editorial_sources: list[str] = ["web_parallel", "mtur"]
 
     # Editorial source "web" (brave/domains/editorial/web.py): one Parallel search + one Gemini
     # call per Mar attraction write the pushed editorial columns from public pages. Off by

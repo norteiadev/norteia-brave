@@ -14,7 +14,8 @@ claim of the UF is re-matched each time):
      A column that lost its claim stays in the dict as ``None`` (tombstone), so the push lists
      it in ``editorial_cleared`` (once the API holds a copy) and norteia-api zeroes exactly
      those columns; a column never filled gets none;
-  3. per matched destination, upsert ``editorial_destinations`` (its own outbox: destinations
+  3. per matched destination (a column's value: a ``mtur`` claim wins over any other source, then
+     the most recent post), upsert ``editorial_destinations`` (its own outbox: destinations
      are not in Mar). Its ``source_ref`` is the one the API already has: the most common
      ``parent_source_ref`` of the município's attractions, else ``ibge:<UF>:<ibge>``.
 
@@ -56,6 +57,7 @@ from brave.domains.editorial.matching import (
 from brave.domains.editorial.schema import (
     ATTRACTION_PUSHED,
     DESTINATION_PUSHED,
+    OFFICIAL_SOURCE,
     RESOLVABLE_STATUSES,
     needs_validation,
 )
@@ -148,11 +150,17 @@ def _load_candidates(
     ]
 
 
-def _newest(claims: list[EditorialClaim]) -> dict[str, Any]:
-    """column -> value of the most recent post (published_time, then URL: deterministic)."""
-    best: dict[str, tuple[tuple[date, str], Any]] = {}
+def _newest(claims: list[EditorialClaim], *, official_first: bool = False) -> dict[str, Any]:
+    """column -> value of the most recent post (published_time, then URL: deterministic).
+    ``official_first``: a claim of the official source (``mtur``) beats any other, however old;
+    among claims of the same source the rule above decides."""
+    best: dict[str, tuple[tuple[bool, date, str], Any]] = {}
     for c in claims:
-        rank = (c.published_time or date.min, c.document_url)
+        rank = (
+            official_first and c.source == OFFICIAL_SOURCE,
+            c.published_time or date.min,
+            c.document_url,
+        )
         if c.field not in best or rank > best[c.field][0]:
             best[c.field] = (rank, c.value)
     return {f: v for f, (_, v) in best.items()}
@@ -230,7 +238,7 @@ def resolve_uf(
             if (
                 status == "matched"
                 and c.validation_verdict != "confirmado"
-                and needs_validation(c.entity_kind, c.field, c.published_time, today)
+                and needs_validation(c.entity_kind, c.field, c.published_time, today, c.source)
             ):
                 status = "pending_validation"  # matched, but not sent on an old post's word
             c.status, c.canonical_key, c.match_method = status, m.canonical_key, m.method
@@ -276,7 +284,7 @@ def resolve_uf(
         return min(counter, key=lambda v: (-counter[v], v)) if counter else None
 
     for ibge, claims in by_ibge.items():
-        fields = _newest(claims)
+        fields = _newest(claims, official_first=True)  # destinations: Mtur is the official source
         source_ref = top(parents.get(ibge)) or f"ibge:{uf}:{ibge}"
         tourist_name = top(names.get(ibge)) or nome_of.get(ibge, "")
         row = session.get(EditorialDestination, source_ref)
