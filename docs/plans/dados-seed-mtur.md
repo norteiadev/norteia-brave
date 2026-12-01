@@ -95,3 +95,13 @@ Tempo de agente: ~2–3 h + execução.
 4. No destino a precedência é `copy_destino` > `mtur` > o resto.
 5. O writer do cascade (atrativo e destino) é o Gemini 3.5 Flash-Lite.
 6. O `scripts/destino_copy.py --apply` é pago: só roda com o ok do usuário (G2). Não há beat nem task agendada.
+
+## Incidente (01/12) e o passo de resolve explícito
+
+- **O que houve:** o `resolve_uf` faz `session.commit()` interno. Um teste "com rollback" rodou o resolve e gravou o outbox de destinos (`editorial_destinations`), e o beat `editorial-push-destinations` mandou 74 destinos do ES para a DEV. A DEV foi revertida e o push ficou pausado (`editorial_push_enabled=false`).
+- **Correção no Brave:**
+  1. O `scripts/destino_copy.py --apply` não resolve mais nada: grava só documentos, versões e claims de `copy_destino` e indica o próximo passo.
+  2. A resolução virou um passo explícito: `scripts/editorial_resolve.py --uf UF` faz o dry-run de verdade (`resolve_uf(commit=False)` + rollback) e imprime o diff do outbox; `--apply` grava. O `python -m brave.cli editorial-resolve UF` (Celery) continua gravando direto, sem dry-run.
+  3. `resolve_uf(commit=False)` existe para isso; o padrão continua `True`.
+  4. Uma coluna que sai de um destino já enviado vira tombstone e vai em `editorial_cleared` no push (ex.: o `how_to_get_there` do Mtur antigo, depois do reimport). A norteia-api ainda não aceita `editorial_cleared` no destino: a chave é descartada sem erro até a F2 (norteia-api#306).
+- **Ordem segura:** `mtur_seed_import --apply` → `destino_copy --apply` → `editorial_resolve` (dry-run, conferir o diff) → `editorial_resolve --apply` → só então religar `editorial_push_enabled`.
