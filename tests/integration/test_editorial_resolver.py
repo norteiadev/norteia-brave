@@ -213,8 +213,9 @@ def test_a_destination_row_keeps_only_the_columns_whose_claims_are_still_matched
 
     resolve_uf(session, UF, today=date(2027, 6, 1))  # a year on: the perishable tip waits
     fresh(session, row)
-    assert row.fields == {"best_time_to_visit": "De maio a setembro."}  # no stale tip
-    assert row.pushed_at is None  # pending again with the smaller payload
+    # no stale tip: the API holds it (push_hash), so it stays as a tombstone the push clears
+    assert row.fields == {"best_time_to_visit": "De maio a setembro.", "tips": None}
+    assert row.pushed_at is None  # pending again
 
 
 def test_a_destination_row_that_lost_every_claim_is_emptied_not_deleted(session) -> None:
@@ -229,7 +230,8 @@ def test_a_destination_row_that_lost_every_claim_is_emptied_not_deleted(session)
     resolve_uf(session, UF, today=date(2027, 6, 1))
     fresh(session, row)
     assert session.get(EditorialDestination, "ibge:ZZ:9990001") is row  # the row stays
-    assert row.fields == {}
+    assert row.fields == {"tips": None}  # sent before: a tombstone, pending, so the API clears it
+    assert row.pushed_at is None
 
 
 def test_the_resolver_is_idempotent_and_leaves_the_mar_alone(session) -> None:
@@ -504,3 +506,124 @@ def test_a_destination_with_no_pushable_field_gets_no_outbox_row(session) -> Non
         session.scalars(select(EditorialDestination).where(EditorialDestination.uf == UF)).all()
         == []
     )
+
+
+def test_commit_false_leaves_the_resolution_in_the_callers_transaction(db_engine) -> None:
+    """``resolve_uf`` commits by default (the task relies on it). ``commit=False`` only flushes:
+    another connection sees nothing, and the caller's rollback undoes it all (the dry run of
+    scripts/editorial_resolve.py). A real session here, not the SAVEPOINT fixture, so a commit
+    would really persist; the finally cleans the test base if one ever slips through."""
+    from sqlalchemy import delete
+
+    uf, ibge = "ZY", "9980001"
+    s = Session(bind=db_engine)
+    try:
+        s.add(Municipio(ibge_code=ibge, nome="Pancas", uf=uf, lat=LAT, lng=LON))
+        d = EditorialDocument(
+            url="https://www.viagensecaminhos.com/zy-commit-false/", source="viagensecaminhos",
+            uf=uf, content_hash="zy".ljust(64, "0"), body_text="x", published_time=date(2020, 2, 17),
+            kml_points=[], extracted_at=datetime.now(UTC),
+        )  # fmt: skip
+        s.add(d)
+        s.flush()
+        claim(s, d, "tips", "Chegue cedo.", kind="destino", name="Pancas", municipio="Pancas")
+
+        result = resolve_uf(s, uf, today=EARLY, commit=False)
+
+        assert result.destinations_changed == 1
+        assert s.get(EditorialDestination, f"ibge:{uf}:{ibge}") is not None  # visible inside
+        with db_engine.connect() as other:
+            assert (
+                other.execute(
+                    select(EditorialDestination.source_ref).where(EditorialDestination.uf == uf)
+                ).all()
+                == []
+            )  # not committed
+        s.rollback()
+        assert (
+            s.scalars(select(EditorialDestination).where(EditorialDestination.uf == uf)).all() == []
+        )
+    finally:
+        s.rollback()
+        s.close()
+        with db_engine.begin() as conn:  # test-base hygiene only if a commit slipped through
+            conn.execute(delete(EditorialDestination).where(EditorialDestination.uf == uf))
+            conn.execute(
+                delete(EditorialClaim).where(EditorialClaim.document_url.like("%zy-commit-false%"))
+            )
+            conn.execute(delete(EditorialDocument).where(EditorialDocument.uf == uf))
+            conn.execute(delete(Municipio).where(Municipio.uf == uf))
+
+
+# -- destination tombstones -> editorial_cleared ----------------------------------------------
+
+
+def _pushed(session):
+    row = session.get(EditorialDestination, "ibge:ZZ:9990001")
+    row.pushed_at, row.push_hash = datetime.now(UTC), "already-pushed"
+    session.flush()
+    return row
+
+
+def test_a_sent_destination_column_that_lost_its_claim_becomes_a_tombstone(session) -> None:
+    """The API holds the row (push_hash): a column whose claim is gone stays as None, the row is
+    pending again, and the push lists it in editorial_cleared (e.g. the old Mtur
+    how_to_get_there after the reimport)."""
+    from brave.core.mar.publication import editorial_destination_payload
+
+    municipio(session)
+    d = doc(session, "pancas", published=date(2020, 1, 1))
+    dest_claims(session, d, how_to_get_there="Pela rodovia.", tips="Chegue cedo.")
+    resolve_uf(session, UF, today=EARLY)
+    row = _pushed(session)
+
+    gone = session.scalars(
+        select(EditorialClaim).where(EditorialClaim.field == "how_to_get_there")
+    ).one()
+    gone.status = "superseded"
+    session.flush()
+    result = resolve_uf(session, UF, today=EARLY)
+
+    fresh(session, row)
+    assert row.fields == {"tips": "Chegue cedo.", "how_to_get_there": None}
+    assert row.pushed_at is None and result.destinations_changed == 1
+    payload = editorial_destination_payload(row, cleared_enabled=True)
+    assert (
+        payload["editorial_cleared"] == ["how_to_get_there"] and payload["tips"] == "Chegue cedo."
+    )
+    assert None not in payload.values()
+
+    again = resolve_uf(session, UF, today=EARLY)  # the tombstone is kept: idempotent
+    assert again.destinations_changed == 0
+
+
+def test_a_destination_never_sent_just_drops_the_column(session) -> None:
+    municipio(session)
+    d = doc(session, "pancas", published=date(2020, 1, 1))
+    dest_claims(session, d, how_to_get_there="Pela rodovia.", tips="Chegue cedo.")
+    resolve_uf(session, UF, today=EARLY)
+    session.scalars(
+        select(EditorialClaim).where(EditorialClaim.field == "how_to_get_there")
+    ).one().status = "superseded"
+    session.flush()
+    resolve_uf(session, UF, today=EARLY)
+    assert session.get(EditorialDestination, "ibge:ZZ:9990001").fields == {"tips": "Chegue cedo."}
+
+
+def test_a_sent_destination_that_lost_every_claim_clears_every_column(session) -> None:
+    from brave.core.mar.publication import editorial_destination_payload
+
+    municipio(session)
+    d = doc(session, "pancas", published=date(2020, 1, 1))
+    dest_claims(session, d, how_to_get_there="Pela rodovia.", tips="Chegue cedo.")
+    resolve_uf(session, UF, today=EARLY)
+    row = _pushed(session)
+    for c in session.scalars(select(EditorialClaim)):
+        c.status = "superseded"
+    session.flush()
+    resolve_uf(session, UF, today=EARLY)
+
+    fresh(session, row)
+    assert row.fields == {"how_to_get_there": None, "tips": None} and row.pushed_at is None
+    cleared = editorial_destination_payload(row, cleared_enabled=True)["editorial_cleared"]
+    assert cleared == ["how_to_get_there", "tips"]

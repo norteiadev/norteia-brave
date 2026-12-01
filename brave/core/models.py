@@ -629,6 +629,22 @@ class EditorialDestination(Base):
         row whose claims are no longer matched: it stays, but is never pending nor sent)."""
         return cast(cls.fields, JSONB) != literal_column("'{}'::jsonb")
 
+    @classmethod
+    def has_value(cls) -> Any:
+        """SQL: at least one column with a value (not only tombstones)."""
+        return text(
+            "EXISTS (SELECT 1 FROM jsonb_each(CAST(editorial_destinations.fields AS jsonb)) e "
+            "WHERE e.value <> 'null'::jsonb)"
+        )
+
+    @classmethod
+    def has_tombstone(cls) -> Any:
+        """SQL: at least one column kept as null (a tombstone the push may clear)."""
+        return text(
+            "EXISTS (SELECT 1 FROM jsonb_each(CAST(editorial_destinations.fields AS jsonb)) e "
+            "WHERE e.value = 'null'::jsonb)"
+        )
+
 
 # ---------------------------------------------------------------------------
 # RunHistory — durable engine-sweep run trail (UI-PAINEL-2, Varreduras view)

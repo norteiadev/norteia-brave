@@ -291,3 +291,85 @@ def test_the_tool_description_states_the_api_limits_and_enum() -> None:
         assert f"{column}: até {rule} caracteres" in text
     assert "pace_profile: lento | equilibrado | intenso" in text
     assert "free_entry: sim | não" in text and "seasonality" in text and ";" in text
+
+
+# -- columns only the ``mtur`` source fills (the API accepts them; the LLM never writes them) --
+
+MTUR_COLUMNS = ("description", "offer_type", "latitude", "longitude", "estimated_hotel_capacity")
+
+
+def test_mtur_destination_columns_travel_with_the_api_limits() -> None:
+    for column in MTUR_COLUMNS:
+        assert column in DESTINATION_PUSHED
+    entity = _entity(
+        "destino",
+        description="Texto longo da descrição.",
+        offer_type="main",
+        latitude=-12.97,
+        longitude=-38.5,
+        estimated_hotel_capacity=1349,
+    )
+    entities, errors = parse_extraction({"entities": [entity]})
+    assert errors == []
+    assert [d.field for d in claim_drafts(entities[0])] == list(MTUR_COLUMNS)
+    for bad in (
+        {"offer_type": "principal"},  # the API enum is main|complementary|support
+        {"latitude": 91.0},
+        {"longitude": -181.0},
+        {"estimated_hotel_capacity": -1},
+    ):
+        entities, errors = parse_extraction({"entities": [_entity("destino", tips="Ok.", **bad)]})
+        assert len(errors) == 1 and list(bad)[0] in errors[0]
+        assert [d.field for d in claim_drafts(entities[0])] == ["tips"]
+
+
+def test_the_extraction_tool_cannot_name_a_mtur_column() -> None:
+    from brave.domains.editorial.schema import COLUMNS, wire_rules
+
+    assert not set(MTUR_COLUMNS) & set(COLUMNS)
+    assert "latitude" not in wire_rules() and "offer_type" not in wire_rules()
+
+
+def test_the_mtur_description_is_context_never_a_pushed_column() -> None:
+    """The Mtur's own text is stored (context for the destination copywriter) and never reaches
+    the API; ``description`` does, written by ``copy_destino``."""
+    from brave.domains.editorial.schema import COLUMNS
+
+    entities, errors = parse_extraction(
+        {"entities": [_entity("destino", mtur_description="Texto do Mtur.")]}
+    )
+    assert errors == [] and [d.field for d in claim_drafts(entities[0])] == ["mtur_description"]
+    assert "mtur_description" not in DESTINATION_PUSHED and "mtur_description" not in COLUMNS
+    assert "description" in DESTINATION_PUSHED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Siga pela BR-101 e admire as serras.",
+        "Pela ES-060 o caminho margeia o mar.",
+        "Pancas fica a 30 km de Colatina.",
+        "Pegue a estrada de terra até o mirante.",
+        "Use a saída 120 da rodovia.",
+    ],
+)
+def test_access_instructions_are_operational_on_a_destination(text) -> None:
+    from brave.domains.editorial.schema import states_access
+
+    assert states_access(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "O município tem 40 km de praias e mar calmo.",
+        "A Rodovia do Sol margeia o litoral capixaba.",
+        "O ponto de saída dos passeios fica na praça.",
+        "A Pedra Azul chama para uma boa foto.",
+        "Os Pontões Capixabas desenham o horizonte.",
+    ],
+)
+def test_a_measure_a_road_name_or_a_departure_point_is_not_an_access_instruction(text) -> None:
+    from brave.domains.editorial.schema import states_access
+
+    assert not states_access(text)

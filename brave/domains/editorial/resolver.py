@@ -14,7 +14,8 @@ claim of the UF is re-matched each time):
      A column that lost its claim stays in the dict as ``None`` (tombstone), so the push lists
      it in ``editorial_cleared`` (once the API holds a copy) and norteia-api zeroes exactly
      those columns; a column never filled gets none;
-  3. per matched destination, upsert ``editorial_destinations`` (its own outbox: destinations
+  3. per matched destination (a column's value: by source, copy_destino > mtur > any other,
+     then the most recent post), upsert ``editorial_destinations`` (its own outbox: destinations
      are not in Mar). Its ``source_ref`` is the one the API already has: the most common
      ``parent_source_ref`` of the município's attractions, else ``ibge:<UF>:<ibge>``.
 
@@ -56,6 +57,7 @@ from brave.domains.editorial.matching import (
 from brave.domains.editorial.schema import (
     ATTRACTION_PUSHED,
     DESTINATION_PUSHED,
+    DESTINATION_SOURCE_RANK,
     RESOLVABLE_STATUSES,
     needs_validation,
 )
@@ -148,14 +150,31 @@ def _load_candidates(
     ]
 
 
-def _newest(claims: list[EditorialClaim]) -> dict[str, Any]:
-    """column -> value of the most recent post (published_time, then URL: deterministic)."""
-    best: dict[str, tuple[tuple[date, str], Any]] = {}
+def _newest(claims: list[EditorialClaim], *, by_source: bool = False) -> dict[str, Any]:
+    """column -> value of the most recent post (published_time, then URL: deterministic).
+    ``by_source`` (destinations): the source's rank comes first (``DESTINATION_SOURCE_RANK``:
+    copy_destino > mtur > the rest), however old; within one rank the rule above decides."""
+    best: dict[str, tuple[tuple[int, date, str], Any]] = {}
     for c in claims:
-        rank = (c.published_time or date.min, c.document_url)
+        rank = (
+            DESTINATION_SOURCE_RANK.get(c.source, 0) if by_source else 0,
+            c.published_time or date.min,
+            c.document_url,
+        )
         if c.field not in best or rank > best[c.field][0]:
             best[c.field] = (rank, c.value)
     return {f: v for f, (_, v) in best.items()}
+
+
+def _with_tombstones(fields: dict[str, Any], row: EditorialDestination | None) -> dict[str, Any]:
+    """``fields`` plus, for a row the API already holds (``push_hash``), every pushed column it
+    had that ``fields`` lost, as None: a tombstone, which the destination payload lists in
+    ``editorial_cleared`` (the API ignores a null). A row never sent just drops the column.
+    Old tombstones are kept (idempotent); only DESTINATION_PUSHED columns."""
+    if row is None or not row.push_hash:
+        return fields
+    gone = {c: None for c in (row.fields or {}) if c not in fields and c in DESTINATION_PUSHED}
+    return {**fields, **gone}
 
 
 def _usable(value: Any) -> bool:
@@ -184,10 +203,16 @@ def resolve_uf(
     *,
     today: date | None = None,
     sources: Collection[str] | None = None,
+    commit: bool = True,
 ) -> ResolveResult:
     """``sources`` limits the resolution to the claims of those document sources (None = every
     source). Claims of another source keep their status and stop backing any value: an
-    attraction or destination only they backed is cleared (never deleted)."""
+    attraction or destination only they backed is cleared (never deleted).
+
+    COMMITS by default: what it writes (normalized["editorial"], editorial_destinations) is the
+    outbox the beats push to norteia-api. ``commit=False`` only flushes, so the caller's rollback
+    undoes it (scripts/editorial_resolve.py's dry run) — and a "test" or "check" that calls it
+    without that flag is a real write (the 2026-12-01 incident)."""
     uf = uf.upper()
     today = today or date.today()
     result = ResolveResult()
@@ -230,7 +255,7 @@ def resolve_uf(
             if (
                 status == "matched"
                 and c.validation_verdict != "confirmado"
-                and needs_validation(c.entity_kind, c.field, c.published_time, today)
+                and needs_validation(c.entity_kind, c.field, c.published_time, today, c.source)
             ):
                 status = "pending_validation"  # matched, but not sent on an old post's word
             c.status, c.canonical_key, c.match_method = status, m.canonical_key, m.method
@@ -276,10 +301,11 @@ def resolve_uf(
         return min(counter, key=lambda v: (-counter[v], v)) if counter else None
 
     for ibge, claims in by_ibge.items():
-        fields = _newest(claims)
+        fields = _newest(claims, by_source=True)  # copy_destino > mtur > the rest
         source_ref = top(parents.get(ibge)) or f"ibge:{uf}:{ibge}"
         tourist_name = top(names.get(ibge)) or nome_of.get(ibge, "")
         row = session.get(EditorialDestination, source_ref)
+        fields = _with_tombstones(fields, row)
         if row is None:
             session.add(
                 EditorialDestination(
@@ -312,8 +338,9 @@ def resolve_uf(
 
     # A row no longer backed by a matched claim (its columns went to pending_validation /
     # outdated / …, or the municipality lost them all) must not keep — nor re-send — the old
-    # values. It is emptied, never deleted (retention): the claims hold the history, and an
-    # empty row is neither pending nor sent.
+    # values. It is emptied, never deleted (retention): the claims hold the history. A row the
+    # API never got becomes {} (neither pending nor sent); one it holds (push_hash) keeps every
+    # column as a tombstone and is pending, so the push clears them (editorial_cleared).
     current = {top(parents.get(ibge)) or f"ibge:{uf}:{ibge}" for ibge in by_ibge}
     for stale in session.scalars(
         select(EditorialDestination).where(
@@ -321,11 +348,19 @@ def resolve_uf(
         )
     ):
         if stale.source_ref not in current:
-            stale.fields, stale.push_error = {}, None
+            emptied = _with_tombstones({}, stale)
+            if emptied == stale.fields:
+                continue  # already only tombstones: nothing new to say
+            stale.fields, stale.push_error = emptied, None
+            if emptied:
+                stale.pushed_at = None
             stale.updated_at = datetime.now(UTC)
             result.destinations_changed += 1
 
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     logger.info(
         "editorial_resolved", uf=uf, claims=result.claims, written=result.attractions_written,
         cleared=result.attractions_cleared, destinations=result.destinations_changed,

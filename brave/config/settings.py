@@ -520,6 +520,12 @@ class AppConfig(BaseSettings):
     # destination editorial columns: while False the rows stay pending, nothing is POSTed.
     # Off by default. Overlay key ``editorial_push_enabled``.
     editorial_push_enabled: bool = False
+    # editorial_destination_cleared_enabled: send a destination's tombstones (columns the API
+    # holds whose claim is gone) in ``editorial_cleared``. OFF until norteia-api's destination
+    # ingest accepts the key (norteia-api#306): today Laravel drops it, so sending it would only
+    # bake it into push_hash. Off, tombstones stay out of the payload AND of its digest; turned
+    # on, the payload changes and every row already sent with a tombstone is sent again.
+    editorial_destination_cleared_enabled: bool = False
 
     # Pinned Anthropic slug of the editorial extraction (Message Batches); defaults to the
     # same Sonnet the copywriter uses. editorial_batch_size caps the posts per batch and
@@ -571,7 +577,9 @@ class AppConfig(BaseSettings):
     # editorial_sources: the document sources whose claims the resolver turns into values (and
     # so into the push). Since 2026-11-24 only the web source: the blog (viagensecaminhos)
     # blocks crawlers and is no longer used — its claims stay in Brave, they just back nothing.
-    editorial_sources: list[str] = ["web_parallel"]
+    # ``mtur`` (the seed spreadsheets, scripts/mtur_seed_import.py) and ``copy_destino`` (the
+    # destination copywriter, scripts/destino_copy.py) joined on 2026-12-01.
+    editorial_sources: list[str] = ["web_parallel", "mtur", "copy_destino"]
 
     # Editorial source "web" (brave/domains/editorial/web.py): one Parallel search + one Gemini
     # call per Mar attraction write the pushed editorial columns from public pages. Off by
@@ -585,6 +593,14 @@ class AppConfig(BaseSettings):
     editorial_web_batch_size: int = 50
     editorial_web_refresh_days: int = 365
     editorial_web_est_usd_per_attraction: float = 0.005
+
+    # Editorial source "copy_destino" (brave/domains/editorial/destino_copy.py): one Parallel
+    # search + one Gemini call write a destination's ``description`` in the Norteia voice. Paid
+    # and manual only (scripts/destino_copy.py, after the user's ok): no beat, no task.
+    # destino_copy_model: same default as atrativo_cascade_model (env DESTINO_COPY_MODEL).
+    # destino_copy_est_usd_per_entity: $0.001 search + ~$0.002 Gemini Flex, rounded up.
+    destino_copy_model: str = "gemini-3.5-flash-lite"
+    destino_copy_est_usd_per_entity: float = 0.004
 
     # atrativo_description_batch_enabled moves description writing off the synchronous
     # path: when True the INLINE copywriter is switched off and descriptions are instead
@@ -634,10 +650,12 @@ class AppConfig(BaseSettings):
     # PARALLEL_SEARCH_MODE — turbo | fast | basic | advanced. turbo measured best on the 140
     # TA atrativos (135 approved vs 128 fast, p95 0.8 s, $0.001/request). Env-only.
     parallel_search_mode: str = "turbo"
-    # ATRATIVO_CASCADE_MODEL — the cascade writer. A bare "gemini-*" slug goes to Google AI
-    # Studio direct (BRAVE_LLM_GEMINI_API_KEY, Flex tier); "vendor/model" goes to OpenRouter,
-    # so "google/gemini-2.5-flash" is the rollback without a deploy. Env-only.
-    atrativo_cascade_model: str = "gemini-2.5-flash"
+    # ATRATIVO_CASCADE_MODEL — the cascade writer: gemini-3.5-flash-lite since 2026-12-01 (the
+    # model the validation and the web source use; Google routes gemini-2.5-flash to it from that
+    # date). A bare "gemini-*" slug goes to Google AI Studio direct (BRAVE_LLM_GEMINI_API_KEY,
+    # Flex tier); "vendor/model" goes to OpenRouter, so "google/gemini-2.5-flash" (or another
+    # "google/gemini-*") is the rollback without a deploy. Env-only.
+    atrativo_cascade_model: str = "gemini-3.5-flash-lite"
 
     # places_match_max_distance_km: Text-Search match radius (km) between the atrativo's
     # coordinates and a candidate Google place. The name threshold (rapidfuzz ≥85) is the

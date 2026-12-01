@@ -248,6 +248,25 @@ DESTINATION_EDITORIAL_PAYLOAD = editorial_destination_payload(
     )
 )
 
+# A re-push of a destination the API already holds (push_hash) whose columns lost their claim
+# (e.g. the Mtur how_to_get_there after the 2026-12-01 reimport): the columns ride listed in
+# `editorial_cleared`, never as null (a null OVERWRITES on the destination ingest).
+DESTINATION_EDITORIAL_CLEARED_PAYLOAD = editorial_destination_payload(
+    EditorialDestination(
+        source_ref="ibge:ES:3200409",
+        uf="ES",
+        municipio_ibge="3200409",
+        tourist_name="Anchieta",
+        fields={
+            "connectivity_level": "Telefonia: Boa; Internet: Regular",
+            "how_to_get_there": None,
+            "description": None,
+        },
+        push_hash="already-pushed",
+    ),
+    cleared_enabled=True,  # editorial_destination_cleared_enabled: off until norteia-api#306
+)
+
 # Every key norteia-api's IngestAttractionRequest / IngestDestinationRequest validates. A key
 # outside this set is silently DROPPED by $request->validated() — no 422, just lost data.
 _API_ATTRACTION_KEYS = {
@@ -271,7 +290,12 @@ _API_DESTINATION_KEYS = {
     "best_time_to_visit", "seasonality", "how_to_get_there", "recommended_duration", "tips",
     "estimated_spending_range", "predominant_audience_profile", "pace_profile",
     "connectivity_level", "safety_alerts",
+    # the Mtur columns (F1), already in IngestDestinationRequest
+    "offer_type", "latitude", "longitude", "estimated_hotel_capacity",
 }
+# Keys Brave sends that the destination ingest does NOT validate yet: Laravel drops them (no 422,
+# but nothing cleared). editorial_cleared on the destination: norteia-api#306 (F2).
+_API_DESTINATION_KEYS_PENDING = {"editorial_cleared"}
 
 
 # ---------------------------------------------------------------------------
@@ -402,6 +426,9 @@ def test_every_produced_attraction_key_is_one_the_api_validates(payload):
 def test_every_produced_destination_key_is_one_the_api_validates():
     assert set(DESTINATION_PAYLOAD) <= _API_DESTINATION_KEYS
     assert set(DESTINATION_EDITORIAL_PAYLOAD) <= _API_DESTINATION_KEYS
+    assert set(DESTINATION_EDITORIAL_CLEARED_PAYLOAD) <= (
+        _API_DESTINATION_KEYS | _API_DESTINATION_KEYS_PENDING
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -410,14 +437,21 @@ def test_every_produced_destination_key_is_one_the_api_validates():
 
 
 @pytest.mark.enable_socket  # pact-python mock server binds to localhost
-def test_push_editorial_destination_contract():
+@pytest.mark.parametrize(
+    ("description", "payload"),
+    [
+        ("an editorial destination push", DESTINATION_EDITORIAL_PAYLOAD),
+        ("an editorial destination push clearing columns", DESTINATION_EDITORIAL_CLEARED_PAYLOAD),
+    ],
+)
+def test_push_editorial_destination_contract(description, payload):
     """Pact: the editorial destination push upserts by source_ref → 200."""
     pact = Pact("norteia-brave", "norteia-api")
     (
-        pact.upon_receiving("an editorial destination push")
+        pact.upon_receiving(description)
         .with_request("POST", "/api/internal/territorial/destinations")
         .with_header("Authorization", "Bearer test-service-token")
-        .with_body(DESTINATION_EDITORIAL_PAYLOAD)
+        .with_body(payload)
         .will_respond_with(200)
         .with_body({"id": 42, "created": False})
     )
@@ -427,7 +461,7 @@ def test_push_editorial_destination_contract():
 
         async def _run():
             async with client as c:
-                return await c.push_destination(DESTINATION_EDITORIAL_PAYLOAD)
+                return await c.push_destination(payload)
 
         result = asyncio.run(_run())
 
@@ -452,6 +486,13 @@ def test_a_cleared_editorial_column_is_listed_never_sent_as_null() -> None:
     assert p["editorial_cleared"] == ["how_to_get_there", "tips"]
     assert not {"how_to_get_there", "tips"} & set(p)  # listed + value in one payload is a 422
     assert p["curiosities"] and "accessibility" not in p  # filled / never filled
+
+
+def test_a_cleared_destination_column_is_listed_never_sent_as_null() -> None:
+    p = DESTINATION_EDITORIAL_CLEARED_PAYLOAD
+    assert p["editorial_cleared"] == ["description", "how_to_get_there"]
+    assert not {"description", "how_to_get_there"} & set(p) and None not in p.values()
+    assert p["connectivity_level"] == "Telefonia: Boa; Internet: Regular"
 
 
 def test_lane_shapes_carry_the_contract_fixes():

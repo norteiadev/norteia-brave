@@ -44,9 +44,9 @@ from brave.observability.cost_guard import _daily_key
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 GEMINI_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
 )
-# 4000 in + 400 out at the Flex rates (0.15 / 1.25 per MTok).
+# 4000 in + 400 out at the Flex rates (0.15 / 1.25 per MTok; gemini-3.5-flash-lite).
 _GEMINI_FLEX_USD = (4000 * 0.15 + 400 * 1.25) / 1_000_000
 
 # What Parallel returns for a município-level query: real coastal text, no word of the atrativo.
@@ -205,10 +205,11 @@ async def test_gate_passes_context_that_names_the_atrativo(real_env: None) -> No
     assert out.motivo is None and out.groundedness == 1.0
     assert out.busca is not None and out.busca.search_id == "search_test"
 
-    assert CASCADE_MODEL == "gemini-2.5-flash", "the default writer is Gemini direct (§30)"
+    assert CASCADE_MODEL == "gemini-3.5-flash-lite", "the default writer is Gemini direct (§30)"
     body = json.loads(llm_route.calls.last.request.content)
     assert "tools" not in body, "cascade mode must not offer web_search"
-    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}, "§26"
+    # Gemini 3 rejects thinkingBudget with a 400: its lowest thinking is "minimal" (PR #160)
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}, "§26"
     assert body["serviceTier"] == "flex"
     assert "systemInstruction" in body
     user = body["contents"][0]["parts"][0]["text"]
@@ -224,6 +225,17 @@ async def test_gate_passes_context_that_names_the_atrativo(real_env: None) -> No
     assert parallel.calls.last.request.headers["x-api-key"] == "test-parallel"
     # Flex-priced tokens + one turbo search.
     assert _spent(redis) == pytest.approx(_GEMINI_FLEX_USD + 0.001)
+
+
+def test_the_default_cascade_writer_is_gemini_3_5_flash_lite_and_priced() -> None:
+    """User decision 2026-12-01: the cascade writer joins the validation and the web source on
+    Gemini 3.5 Flash-Lite. The pipeline refuses to build with an unpriced Gemini slug."""
+    from brave.clients.llm import gemini_is_priced
+    from brave.config.settings import AppConfig
+
+    assert AppConfig.model_fields["atrativo_cascade_model"].default == CASCADE_MODEL
+    assert CASCADE_MODEL == "gemini-3.5-flash-lite"
+    assert gemini_is_priced(CASCADE_MODEL)
 
 
 @respx.mock

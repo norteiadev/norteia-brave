@@ -320,7 +320,7 @@ def test_misconfigured_cascade_exits_without_processing(harness, monkeypatch):
         description_enrichment_enabled=True,
         atrativo_description_batch_enabled=False,
         atrativo_description_cascade_enabled=True,
-        atrativo_cascade_model="gemini-2.5-flash",
+        atrativo_cascade_model="gemini-3.5-flash-lite",
         llm=LLMConfig(openrouter_api_key="or", gemini_api_key=""),
     )
     monkeypatch.setattr(pipeline, "AppConfig", lambda: misconfigured)

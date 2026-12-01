@@ -3294,6 +3294,7 @@ def push_editorial_destinations(limit: int = 100) -> int:
         out = _push(
             session, clients_for(effective).norteia_api,
             enabled=effective.editorial_push_enabled, limit=limit,
+            cleared_enabled=effective.editorial_destination_cleared_enabled,
         )  # fmt: skip
         if out.held:
             logger.info("push_editorial_destinations_held")

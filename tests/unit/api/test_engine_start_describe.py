@@ -88,7 +88,7 @@ def test_describe_with_misconfigured_cascade_is_409(monkeypatch):
     env = AppConfig().model_copy(
         update={
             "run_real_externals": True,
-            "atrativo_cascade_model": "gemini-2.5-flash",
+            "atrativo_cascade_model": "gemini-3.5-flash-lite",
             "llm": LLMConfig(openrouter_api_key="or", gemini_api_key=""),
         }
     )

@@ -41,6 +41,8 @@ def _clip(v: Any) -> Any:
 
 Text = _short(2000)
 Seasons = Annotated[list[_short(300)], Field(min_length=1, max_length=12)]
+Latitude = Annotated[float, Field(ge=-90, le=90)]
+Longitude = Annotated[float, Field(ge=-180, le=180)]
 
 
 class Fact[T](BaseModel):
@@ -63,6 +65,15 @@ class DestinoFields(BaseModel):
     predominant_audience_profile: Fact[_short(200)] | None = None
     pace_profile: Fact[Literal["lento", "equilibrado", "intenso"]] | None = None
     connectivity_level: Fact[_short(50)] | None = None
+    # Filled only by the ``mtur`` source (mtur_seed.py), never by the extraction model: see
+    # ``MTUR_ONLY`` — the API's own limits and enum, so a bad value is dropped here.
+    description: Fact[Text] | None = None  # pushed; written by the copy_destino source
+    # The Mtur's own text: context for the destination copywriter, NEVER pushed (CONTEXT_ONLY).
+    mtur_description: Fact[Text] | None = None
+    offer_type: Fact[Literal["main", "complementary", "support"]] | None = None
+    latitude: Fact[Latitude] | None = None
+    longitude: Fact[Longitude] | None = None
+    estimated_hotel_capacity: Fact[Annotated[int, Field(ge=0)]] | None = None
 
     @field_validator("seasonality", mode="before")
     @classmethod
@@ -167,10 +178,26 @@ VOLATILE_FIELDS = frozenset(
         "safety_alerts",
     }  # fmt: skip
 )
+# Destination columns the extraction model never writes (not in ``COLUMNS``): a blog post must
+# not fill a coordinate or a description. The ``mtur`` source writes the Mtur ones from the
+# spreadsheets (mtur_description, offer_type, latitude/longitude, estimated_hotel_capacity);
+# ``description`` comes from the destination copywriter (copy_destino) since 2026-12-01.
+MTUR_ONLY = frozenset(
+    {
+        "description",
+        "mtur_description",
+        "offer_type",
+        "latitude",
+        "longitude",
+        "estimated_hotel_capacity",
+    }
+)
+# Stored as claims, never sent to the API: material for a writer, not a column of it.
+CONTEXT_ONLY = frozenset({"mtur_description"})
 # Stored, pushed: every stable attraction column, and every stable destination column.
 ATTRACTION_PUSHED: tuple[str, ...] = EDITORIAL_ATTRACTION_FIELDS
 DESTINATION_PUSHED: tuple[str, ...] = tuple(
-    f for f in DestinoFields.model_fields if f not in VOLATILE_FIELDS
+    f for f in DestinoFields.model_fields if f not in VOLATILE_FIELDS | CONTEXT_ONLY
 )
 
 
@@ -208,9 +235,24 @@ PERENNIAL_FIELDS = frozenset(
 MAX_POST_AGE = timedelta(days=365)
 
 
-def needs_validation(kind: str, field: str, published: date | None, today: date) -> bool:
+# The official source for DESTINATIONS (user decision G1, 01/12/2026): the Mtur renews its survey
+# yearly, so on a destination its claims (a) win a column over any other source (resolver) and
+# (b) are exempt from the age rule below. An attraction from the same source keeps both rules:
+# the most recent claim wins, and a perishable one over a year old waits for the web check.
+OFFICIAL_SOURCE = "mtur"
+# Per-column precedence on a DESTINATION, highest first (user decision 2026-12-01): the Norteia
+# copywriter's text (copy_destino, today only ``description``) over the Mtur over any other
+# source, however old; within one source the most recent claim, then the URL.
+DESTINATION_SOURCE_RANK: dict[str, int] = {"copy_destino": 2, OFFICIAL_SOURCE: 1}
+
+
+def needs_validation(
+    kind: str, field: str, published: date | None, today: date, source: str | None = None
+) -> bool:
     """True when the fact is perishable and its post is more than a year old (an undated post
     counts as old: nothing shows it is fresh)."""
+    if kind == "destino" and source == OFFICIAL_SOURCE:
+        return False
     if field not in PERISHABLE_FIELDS.get(kind, frozenset()):
         return False
     return published is None or today - published > MAX_POST_AGE
@@ -237,6 +279,35 @@ _VOLATILE_TIP = re.compile(
     r"|\b\d+\s+pessoas\s+(?:por|ao|a cada)\s+(?:dia|grupo|vez|hor[áa]rio|turno)",
     re.IGNORECASE,
 )
+
+
+# Contact data has no place in an editorial text either: a phone, a URL, an e-mail or a handle.
+_CONTACT = re.compile(
+    r"\(?\b\d{2}\)?\s*\d{4,5}-?\d{4}\b|https?://|\bwww\.|[\w.+-]+@[\w-]+\.\w|(?<!\w)@\w{3,}",
+    re.IGNORECASE,
+)
+
+
+def states_operational(text: str) -> bool:
+    """True when ``text`` states a price, opening hours, a people limit (D3) or a contact."""
+    return bool(_VOLATILE_TIP.search(text) or _CONTACT.search(text))
+
+
+# How to get there, in a text that must not say it (the destination description): a numbered
+# road (BR-101, ES-060), a distance FROM a named place ("a 30 km de Colatina"; "40 km de praias"
+# is a measure), a numbered exit, "pegue a ...". A road's own name ("Rodovia do Sol") and a
+# departure point ("ponto de saída") are not instructions.
+_ACCESS = re.compile(
+    r"\b[A-Z]{2}-\d{2,3}\b"  # a numbered road, upper case as written
+    r"|\b\d+\s*km\s+(?:d[aeo]\s+)?(?:(?i:distância)\b|[A-ZÁÂÃÉÊÍÓÔÕÚÇ])"  # from a named place
+    r"|(?i:\bsaída\s+\d+|\bpegue\s+a\b)"
+)
+
+
+def states_access(text: str) -> bool:
+    """True when ``text`` gives an access instruction (road number, distance from a place,
+    exit, "pegue a"): operational data for a destination description."""
+    return bool(_ACCESS.search(text))
 
 
 def strip_volatile_tips(text: str) -> str:
@@ -341,7 +412,7 @@ def claim_drafts(entity: DestinoEntity | AtrativoEntity) -> list[ClaimDraft]:
 # and ``parse_extraction`` applies the API's limits and enum to it as before.
 
 COLUMNS: tuple[str, ...] = tuple(
-    sorted(set(DestinoFields.model_fields) | set(AtrativoFields.model_fields))
+    sorted((set(DestinoFields.model_fields) | set(AtrativoFields.model_fields)) - MTUR_ONLY)
 )
 
 
@@ -388,6 +459,8 @@ def wire_rules() -> str:
     for model in (DestinoFields, AtrativoFields):
         schema = model.model_json_schema()
         for column, prop in schema["properties"].items():
+            if column in MTUR_ONLY:
+                continue
             ref = next((a["$ref"] for a in prop.get("anyOf", []) if "$ref" in a), None)
             if ref is None:
                 continue
