@@ -588,6 +588,14 @@ class AppConfig(BaseSettings):
     editorial_web_refresh_days: int = 365
     editorial_web_est_usd_per_attraction: float = 0.005
 
+    # Editorial source "copy_destino" (brave/domains/editorial/destino_copy.py): one Parallel
+    # search + one Gemini call write a destination's ``description`` in the Norteia voice. Paid
+    # and manual only (scripts/destino_copy.py, after the user's ok): no beat, no task.
+    # destino_copy_model: same default as atrativo_cascade_model (env DESTINO_COPY_MODEL).
+    # destino_copy_est_usd_per_entity: $0.001 search + ~$0.002 Gemini Flex, rounded up.
+    destino_copy_model: str = "gemini-3.5-flash-lite"
+    destino_copy_est_usd_per_entity: float = 0.004
+
     # atrativo_description_batch_enabled moves description writing off the synchronous
     # path: when True the INLINE copywriter is switched off and descriptions are instead
     # written asynchronously by the Message Batches lane (50% off tokens, up to 24h

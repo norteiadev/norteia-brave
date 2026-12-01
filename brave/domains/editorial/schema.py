@@ -279,6 +279,18 @@ _VOLATILE_TIP = re.compile(
 )
 
 
+# Contact data has no place in an editorial text either: a phone, a URL, an e-mail or a handle.
+_CONTACT = re.compile(
+    r"\(?\b\d{2}\)?\s*\d{4,5}-?\d{4}\b|https?://|\bwww\.|[\w.+-]+@[\w-]+\.\w|(?<!\w)@\w{3,}",
+    re.IGNORECASE,
+)
+
+
+def states_operational(text: str) -> bool:
+    """True when ``text`` states a price, opening hours, a people limit (D3) or a contact."""
+    return bool(_VOLATILE_TIP.search(text) or _CONTACT.search(text))
+
+
 def strip_volatile_tips(text: str) -> str:
     """``text`` minus every sentence that states a price, opening hours or a people limit."""
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())
