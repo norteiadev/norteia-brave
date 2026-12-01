@@ -582,7 +582,9 @@ class FileReport:
     invalid: Counter[str] = field(default_factory=Counter)
     no_municipio: int = 0  # rows naming a municipality the table does not know
     new: int = 0  # documents (rows) never seen
-    changed: int = 0  # documents whose row changed: a new version
+    # documents regenerated (a new version, previous claims superseded): the row changed, the
+    # parser's output for it changed, or a retired row came back
+    changed: int = 0
     unchanged: int = 0
     retired: int = 0  # documents whose row left the file: claims superseded, document kept
 
