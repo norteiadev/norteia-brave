@@ -108,12 +108,17 @@ class DBConfig(BaseSettings):
 class WebhookConfig(BaseSettings):
     """Webhook authentication configuration.
 
-    BRAVE_WEBHOOK_SECRET is required for the error-report webhook endpoint.
-    The secret is compared with hmac.compare_digest (constant-time) — never logged.
-    T-02-01: Static shared-secret enforced in Phase 1 (future enhancement: HMAC-of-body).
+    BRAVE_WEBHOOK_SECRET signs the error-report webhook: X-Webhook-Signature is
+    HMAC-SHA256(secret, "<X-Webhook-Timestamp>." + raw body), checked in constant time and
+    within ``max_skew_seconds`` of now. Never logged.
+    BRAVE_WEBHOOK_ALLOW_LEGACY_SECRET (default true) also accepts the old static
+    X-Webhook-Secret header alone, for the zero-downtime switch; set it to false once
+    norteia-api signs every call.
     """
 
-    secret: str = Field(default="", description="Shared secret for X-Webhook-Secret header")
+    secret: str = Field(default="", description="HMAC key (and the legacy X-Webhook-Secret)")
+    allow_legacy_secret: bool = True
+    max_skew_seconds: int = 300
 
     model_config = SettingsConfigDict(env_prefix="BRAVE_WEBHOOK_")
 

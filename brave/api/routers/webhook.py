@@ -1,23 +1,27 @@
 """POST /webhook/error-report — community error report endpoint (CNTR-02, T-02-01).
 
 SECURITY:
-  - X-Webhook-Secret header required (static shared-secret, T-02-01)
-  - Compared with hmac.compare_digest (constant-time, no timing attack)
-  - 401 returned BEFORE any DB work or rate-limit increment on bad secret
-  - Secret NEVER logged (T-02-04)
+  - Signed request: X-Webhook-Timestamp (unix seconds) + X-Webhook-Signature
+    ("sha256=<hex>", HMAC-SHA256 with BRAVE_WEBHOOK_SECRET over "<timestamp>." + the raw body).
+    The raw body is read and verified BEFORE any JSON parse; a timestamp more than
+    300 s from now is refused (replay window).
+  - Transition: while BRAVE_WEBHOOK_ALLOW_LEGACY_SECRET is true, the old static
+    X-Webhook-Secret alone is also accepted. When both arrive, the signature decides.
+  - Every comparison is hmac.compare_digest (constant time).
+  - 401 returned BEFORE any DB work or rate-limit increment; the 401 log carries only the
+    reason, never the secret or the signature.
   - Rate limiting: 10 requests/minute per IP (Redis counter)
   - source_ref validated against active MarRecord (404 on miss, not 500)
-
-Future enhancement: HMAC-of-body signature (T-02-01 note).
-
-The static shared-secret is the Phase 1 mitigation.
-The endpoint is NOT unauthenticated.
 """
 
+import hashlib
 import hmac
+import time
 
+import structlog
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from pydantic import BaseModel
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ValidationError
 from redis import Redis
 from sqlalchemy.orm import Session
 
@@ -25,6 +29,8 @@ from brave.api.deps import get_db, get_redis, get_webhook_config
 from brave.config.settings import WebhookConfig
 from brave.core.mar.service import reopen_from_error_report
 from brave.observability.audit import write_audit
+
+logger = structlog.get_logger(__name__)
 
 router = APIRouter()
 
@@ -61,54 +67,76 @@ def _check_rate_limit(redis: Redis, ip: str) -> None:
         )
 
 
+def signature_of(secret: str, timestamp: str, raw: bytes) -> str:
+    """``sha256=<hex>`` of ``"<timestamp>." + raw`` keyed with ``secret``."""
+    mac = hmac.new(secret.encode(), timestamp.encode() + b"." + raw, hashlib.sha256)
+    return "sha256=" + mac.hexdigest()
+
+
+def _reject(reason: str, request: Request) -> HTTPException:
+    logger.warning(
+        "webhook_auth_failed",
+        reason=reason,
+        ip=request.client.host if request.client else "unknown",
+    )
+    return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+
+
+async def authenticated_body(
+    request: Request,
+    x_webhook_timestamp: str | None = Header(None, alias="X-Webhook-Timestamp"),
+    x_webhook_signature: str | None = Header(None, alias="X-Webhook-Signature"),
+    x_webhook_secret: str | None = Header(None, alias="X-Webhook-Secret"),
+    webhook_config: WebhookConfig = Depends(get_webhook_config),
+) -> bytes:
+    """The raw request body, once the caller is authenticated (401 otherwise)."""
+    secret = webhook_config.secret
+    if not secret:
+        raise _reject("secret_not_configured", request)
+    raw = await request.body()
+    if x_webhook_signature or x_webhook_timestamp:
+        try:
+            ts = int(x_webhook_timestamp or "")
+        except ValueError:
+            raise _reject("bad_timestamp", request) from None
+        if abs(time.time() - ts) > webhook_config.max_skew_seconds:
+            raise _reject("timestamp_out_of_window", request)
+        expected = signature_of(secret, x_webhook_timestamp or "", raw)
+        if not hmac.compare_digest((x_webhook_signature or "").encode(), expected.encode()):
+            raise _reject("bad_signature", request)
+        return raw
+    if not webhook_config.allow_legacy_secret:
+        raise _reject("signature_required", request)
+    if not x_webhook_secret or not hmac.compare_digest(x_webhook_secret.encode(), secret.encode()):
+        raise _reject("bad_legacy_secret", request)
+    return raw
+
+
 @router.post("/webhook/error-report", status_code=202)
 def error_report(
     request: Request,
-    body: ErrorReportRequest,
-    x_webhook_secret: str | None = Header(None, alias="X-Webhook-Secret"),
+    raw: bytes = Depends(authenticated_body),
     db: Session = Depends(get_db),
     redis: Redis = Depends(get_redis),
-    webhook_config: WebhookConfig = Depends(get_webhook_config),
 ) -> dict:
     """Reopen a published MarRecord into the review DLQ via community error report.
 
-    SECURITY ENFORCEMENT (T-02-01):
-    1. Check X-Webhook-Secret header FIRST — 401 BEFORE any DB work
-    2. Constant-time comparison via hmac.compare_digest (no timing oracle)
-    3. Secret never logged
-    4. Rate limit checked AFTER authentication (10 req/min per IP)
-    5. source_ref validated against active MarRecord (404, not 500)
-
-    Args:
-        body: {"source_ref": "mtur:BA:123"}
+    Body: {"source_ref": "mtur:BA:123"}. Authenticated by ``authenticated_body`` (signature,
+    or the legacy secret during the transition) before the body is parsed.
 
     Returns:
         202 Accepted with {"status": "accepted", "source_ref": ..., "rio_id": ...}
+        401 if the signature / legacy secret is missing, wrong or out of the time window
         404 if source_ref not found in active Mar records
-        401 if X-Webhook-Secret missing or incorrect
+        422 if the body is not {"source_ref": str}
         429 if rate limit exceeded
 
     Note: Returns 202 even if the record is already in DLQ (idempotent).
     """
-    # --- AUTHENTICATION GATE (T-02-01) ---
-    # Check secret BEFORE any DB access or rate-limit increment
-    # Using hmac.compare_digest for constant-time comparison (no timing oracle)
-    expected_secret = webhook_config.secret
-
-    if not x_webhook_secret or not expected_secret:
-        # Missing header or unconfigured secret → 401
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Webhook-Secret header required",
-        )
-
-    if not hmac.compare_digest(x_webhook_secret, expected_secret):
-        # Wrong secret → 401 (constant-time comparison complete before raising)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid X-Webhook-Secret",
-        )
-    # --- END AUTHENTICATION GATE ---
+    try:
+        body = ErrorReportRequest.model_validate_json(raw)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from None
 
     # Rate limit check (after authentication)
     client_ip = request.client.host if request.client else "unknown"

@@ -81,9 +81,7 @@ def _create_mar_record(db_session: Session, source_ref: str) -> None:
     rio = process_nascente_record(db_session, nascente, config)
     db_session.flush()
 
-    assert rio.routing == "mar", (
-        f"Expected routing=mar for full-score record, got {rio.routing}"
-    )
+    assert rio.routing == "mar", f"Expected routing=mar for full-score record, got {rio.routing}"
     promote_to_mar(db_session, rio)
     db_session.commit()
 
@@ -112,9 +110,7 @@ def test_error_report_valid_source_ref_returns_202(webhook_client, db_session: S
         headers={"X-Webhook-Secret": WEBHOOK_SECRET},
     )
 
-    assert r.status_code == 202, (
-        f"Expected 202 Accepted, got {r.status_code}: {r.text}"
-    )
+    assert r.status_code == 202, f"Expected 202 Accepted, got {r.status_code}: {r.text}"
     body = r.json()
     assert body["source_ref"] == source_ref
     assert body.get("status") == "accepted"
@@ -152,9 +148,7 @@ def test_error_report_reopens_rio_to_dlq(webhook_client, db_session: Session):
 
     rio = db_session.get(RioRecord, mar.rio_id)
     assert rio is not None
-    assert rio.routing == "dlq", (
-        f"Expected routing=dlq after error report, got {rio.routing}"
-    )
+    assert rio.routing == "dlq", f"Expected routing=dlq after error report, got {rio.routing}"
     assert rio.dlq_reason == "community_error_report", (
         f"Expected dlq_reason='community_error_report', got {rio.dlq_reason!r}"
     )
@@ -172,9 +166,7 @@ def test_error_report_unknown_source_ref_returns_404(webhook_client):
         json={"source_ref": f"nonexistent:{uuid.uuid4().hex}"},
         headers={"X-Webhook-Secret": WEBHOOK_SECRET},
     )
-    assert r.status_code == 404, (
-        f"Expected 404 for unknown source_ref, got {r.status_code}"
-    )
+    assert r.status_code == 404, f"Expected 404 for unknown source_ref, got {r.status_code}"
 
 
 # ---------------------------------------------------------------------------
@@ -189,9 +181,7 @@ def test_error_report_missing_source_ref_returns_422(webhook_client):
         json={},  # Missing required source_ref field
         headers={"X-Webhook-Secret": WEBHOOK_SECRET},
     )
-    assert r.status_code == 422, (
-        f"Expected 422 for missing source_ref, got {r.status_code}"
-    )
+    assert r.status_code == 422, f"Expected 422 for missing source_ref, got {r.status_code}"
 
 
 def test_error_report_wrong_body_type_returns_422(webhook_client):
@@ -208,9 +198,7 @@ def test_error_report_wrong_body_type_returns_422(webhook_client):
         content="not json at all",
         headers={"X-Webhook-Secret": WEBHOOK_SECRET, "Content-Type": "application/json"},
     )
-    assert r2.status_code == 422, (
-        f"Expected 422 for invalid JSON body, got {r2.status_code}"
-    )
+    assert r2.status_code == 422, f"Expected 422 for invalid JSON body, got {r2.status_code}"
 
 
 # ---------------------------------------------------------------------------
@@ -235,3 +223,92 @@ def test_error_report_wrong_secret_returns_401(webhook_client):
         headers={"X-Webhook-Secret": "totally-wrong-secret"},
     )
     assert r.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Test 5: HMAC signature (X-Webhook-Timestamp + X-Webhook-Signature)
+# Auth passing is shown by a 422 on a signed-but-invalid body (parse runs after auth,
+# before any DB work), so these need no DB except the 404 case.
+# ---------------------------------------------------------------------------
+
+import time  # noqa: E402
+
+from brave.api.routers.webhook import signature_of  # noqa: E402
+
+BAD_BODY = b"{}"  # valid JSON, missing source_ref -> 422 once authenticated
+
+
+def _signed(raw: bytes, *, ts: int | None = None, secret: str = WEBHOOK_SECRET) -> dict:
+    stamp = str(int(time.time()) if ts is None else ts)
+    return {
+        "X-Webhook-Timestamp": stamp,
+        "X-Webhook-Signature": signature_of(secret, stamp, raw),
+        "Content-Type": "application/json",
+    }
+
+
+def _post(client, raw: bytes, headers: dict):
+    return client.post("/webhook/error-report", content=raw, headers=headers)
+
+
+def test_signature_valid_passes_auth(webhook_client):
+    assert _post(webhook_client, BAD_BODY, _signed(BAD_BODY)).status_code == 422
+
+
+def test_signature_valid_unknown_source_ref_returns_404(webhook_client):
+    raw = f'{{"source_ref": "nonexistent:{uuid.uuid4().hex}"}}'.encode()
+    assert _post(webhook_client, raw, _signed(raw)).status_code == 404
+
+
+def test_signature_tampered_returns_401(webhook_client):
+    headers = _signed(BAD_BODY)
+    headers["X-Webhook-Signature"] = headers["X-Webhook-Signature"][:-1] + (
+        "0" if not headers["X-Webhook-Signature"].endswith("0") else "1"
+    )
+    assert _post(webhook_client, BAD_BODY, headers).status_code == 401
+
+
+def test_signature_wrong_key_returns_401(webhook_client):
+    assert _post(webhook_client, BAD_BODY, _signed(BAD_BODY, secret="other")).status_code == 401
+
+
+def test_signature_body_differs_from_signed_returns_401(webhook_client):
+    headers = _signed(b'{"source_ref": "mtur:BA:a"}')
+    assert _post(webhook_client, b'{"source_ref": "mtur:BA:b"}', headers).status_code == 401
+
+
+@pytest.mark.parametrize("offset", [-301, 301])
+def test_signature_timestamp_out_of_window_returns_401(webhook_client, offset):
+    headers = _signed(BAD_BODY, ts=int(time.time()) + offset)
+    assert _post(webhook_client, BAD_BODY, headers).status_code == 401
+
+
+def test_signature_timestamp_inside_window_passes(webhook_client):
+    headers = _signed(BAD_BODY, ts=int(time.time()) - 290)
+    assert _post(webhook_client, BAD_BODY, headers).status_code == 422
+
+
+def test_signature_non_numeric_timestamp_returns_401(webhook_client):
+    headers = _signed(BAD_BODY)
+    headers["X-Webhook-Timestamp"] = "yesterday"
+    assert _post(webhook_client, BAD_BODY, headers).status_code == 401
+
+
+def test_signature_decides_when_both_headers_arrive(webhook_client):
+    headers = _signed(BAD_BODY)
+    headers["X-Webhook-Signature"] = "sha256=" + "0" * 64
+    headers["X-Webhook-Secret"] = WEBHOOK_SECRET  # right legacy secret, wrong signature
+    assert _post(webhook_client, BAD_BODY, headers).status_code == 401
+
+
+def test_legacy_secret_accepted_while_flag_true(webhook_client, monkeypatch):
+    monkeypatch.setenv("BRAVE_WEBHOOK_ALLOW_LEGACY_SECRET", "true")
+    headers = {"X-Webhook-Secret": WEBHOOK_SECRET, "Content-Type": "application/json"}
+    assert _post(webhook_client, BAD_BODY, headers).status_code == 422
+
+
+def test_legacy_secret_refused_when_flag_false(webhook_client, monkeypatch):
+    monkeypatch.setenv("BRAVE_WEBHOOK_ALLOW_LEGACY_SECRET", "false")
+    headers = {"X-Webhook-Secret": WEBHOOK_SECRET, "Content-Type": "application/json"}
+    assert _post(webhook_client, BAD_BODY, headers).status_code == 401
+    assert _post(webhook_client, BAD_BODY, _signed(BAD_BODY)).status_code == 422
