@@ -2,8 +2,9 @@
 against the test DB (task session = SAVEPOINT of an outer transaction, rolled back).
 
 Rules: an atrativo's photos go only once its Mar row is on norteia-api (only validated
-records reach the platform); a destino's only once an atrativo of its município is, since
-that push is what creates the destination — and a 404 still leaves it pending, no error.
+records reach the platform); a destino's once an atrativo of its município is (that push
+creates the destination) or its editorial_destinations row is — and a 404 still leaves it
+pending, no error.
 2xx stamps pushed_at; a permanent 4xx stamps push_error.
 """
 
@@ -23,7 +24,14 @@ from brave.clients.factory import Clients
 from brave.clients.image_store import LocalImageStore
 from brave.clients.norteia_api import NorteiaApiClient
 from brave.config.settings import AppConfig
-from brave.core.models import EntityImage, Image, MarRecord, NascenteRecord, RioRecord
+from brave.core.models import (
+    EditorialDestination,
+    EntityImage,
+    Image,
+    MarRecord,
+    NascenteRecord,
+    RioRecord,
+)
 from brave.tasks import pipeline
 
 pytestmark = pytest.mark.integration
@@ -208,6 +216,45 @@ def test_destino_waits_for_an_atrativo_of_its_municipio_and_404_stays_pending(h)
     assert route.call_count == 1  # the lonely destino was never sent
     h.session.expire_all()
     assert (ready.pushed_at, ready.push_error, lonely.pushed_at) == (None, None, None)
+
+
+def test_destino_created_by_the_editorial_push_gets_its_photo(h) -> None:
+    # push_hash = a payload the API accepted once: the destination is there, even while the
+    # row waits for a re-push (the resolver clears pushed_at) or a re-push got a 4xx.
+    accepted = {"push_hash": "a" * 64}
+    outbox = {
+        "ibge:ZZ:7777771": {**accepted, "pushed_at": datetime.now(UTC)},
+        "ibge:ZZ:7777772": {**accepted},  # changed since, pending re-push
+        "ibge:ZZ:7777773": {**accepted, "push_error": "422: no"},  # re-push rejected
+        "ibge:ZZ:7777774": {},  # never sent
+        "ibge:ZZ:7777775": {"push_error": "422: no"},  # first push rejected
+    }
+    for key, state in outbox.items():
+        ibge = key.rsplit(":", 1)[-1]
+        _rio(h, key, "destination", municipio=ibge)
+        h.session.add(
+            EditorialDestination(
+                source_ref=key,
+                uf="ZZ",
+                municipio_ibge=ibge,
+                tourist_name="Vila",
+                fields={"offer_type": "main"},
+                **state,
+            )
+        )
+    h.session.flush()
+    photos = {key: _photo(h, key, "destination") for key in outbox}
+
+    with respx.mock:
+        route = respx.post(MEDIA).mock(return_value=httpx.Response(201, json={"created": True}))
+        assert pipeline.push_pending_media.run() == 3
+
+    body = b"".join(c.request.content for c in route.calls)
+    sent = {key for key in outbox if key.encode() in body}
+    assert sent == {"ibge:ZZ:7777771", "ibge:ZZ:7777772", "ibge:ZZ:7777773"}
+    h.session.expire_all()
+    held = [photos["ibge:ZZ:7777774"], photos["ibge:ZZ:7777775"]]
+    assert [(p.pushed_at, p.push_error) for p in held] == [(None, None), (None, None)]
 
 
 def test_permanent_4xx_is_recorded_and_repush_clears_it(h) -> None:
