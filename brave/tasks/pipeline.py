@@ -558,7 +558,7 @@ def pending_media_filter() -> list:
     norteia-api:
     an atrativo once its active Mar row was pushed (only validated records reach the
     platform); a destino once an atrativo of its município was (that push creates the
-    destination, the destino block) or once its own editorial_destinations row was pushed.
+    destination, the destino block) or once the API accepted its editorial_destinations row.
     The destino rule is a proxy: the API's 404 still leaves the row pending.
     """
     from sqlalchemy import and_, exists, or_  # noqa: PLC0415
@@ -579,8 +579,9 @@ def pending_media_filter() -> list:
     )
     editorial_on_api = exists().where(
         EditorialDestination.source_ref == EntityImage.canonical_key,
-        EditorialDestination.pushed_at.is_not(None),
-        EditorialDestination.push_error.is_(None),
+        # The API accepted a payload of it once: the resolver clears pushed_at on every change
+        # and a rejected re-push sets push_error, but the destination stays on the API.
+        EditorialDestination.push_hash.is_not(None),
     )
     return [
         EntityImage.reviewed_at.is_not(None),

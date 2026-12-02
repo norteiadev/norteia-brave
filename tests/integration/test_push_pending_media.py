@@ -219,11 +219,15 @@ def test_destino_waits_for_an_atrativo_of_its_municipio_and_404_stays_pending(h)
 
 
 def test_destino_created_by_the_editorial_push_gets_its_photo(h) -> None:
-    sent_at = datetime.now(UTC)
+    # push_hash = a payload the API accepted once: the destination is there, even while the
+    # row waits for a re-push (the resolver clears pushed_at) or a re-push got a 4xx.
+    accepted = {"push_hash": "a" * 64}
     outbox = {
-        "ibge:ZZ:7777771": {"pushed_at": sent_at},
-        "ibge:ZZ:7777772": {},  # never sent
-        "ibge:ZZ:7777773": {"pushed_at": sent_at, "push_error": "422: no"},
+        "ibge:ZZ:7777771": {**accepted, "pushed_at": datetime.now(UTC)},
+        "ibge:ZZ:7777772": {**accepted},  # changed since, pending re-push
+        "ibge:ZZ:7777773": {**accepted, "push_error": "422: no"},  # re-push rejected
+        "ibge:ZZ:7777774": {},  # never sent
+        "ibge:ZZ:7777775": {"push_error": "422: no"},  # first push rejected
     }
     for key, state in outbox.items():
         ibge = key.rsplit(":", 1)[-1]
@@ -239,17 +243,18 @@ def test_destino_created_by_the_editorial_push_gets_its_photo(h) -> None:
             )
         )
     h.session.flush()
-    sent, never, rejected = [_photo(h, key, "destination") for key in outbox]
+    photos = {key: _photo(h, key, "destination") for key in outbox}
 
     with respx.mock:
         route = respx.post(MEDIA).mock(return_value=httpx.Response(201, json={"created": True}))
-        assert pipeline.push_pending_media.run() == 1
+        assert pipeline.push_pending_media.run() == 3
 
-    assert route.call_count == 1
-    assert b"ibge:ZZ:7777771" in route.calls.last.request.content
+    body = b"".join(c.request.content for c in route.calls)
+    sent = {key for key in outbox if key.encode() in body}
+    assert sent == {"ibge:ZZ:7777771", "ibge:ZZ:7777772", "ibge:ZZ:7777773"}
     h.session.expire_all()
-    assert sent.pushed_at is not None
-    assert (never.pushed_at, never.push_error, rejected.pushed_at) == (None, None, None)
+    held = [photos["ibge:ZZ:7777774"], photos["ibge:ZZ:7777775"]]
+    assert [(p.pushed_at, p.push_error) for p in held] == [(None, None), (None, None)]
 
 
 def test_permanent_4xx_is_recorded_and_repush_clears_it(h) -> None:
