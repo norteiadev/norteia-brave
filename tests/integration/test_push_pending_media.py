@@ -2,8 +2,9 @@
 against the test DB (task session = SAVEPOINT of an outer transaction, rolled back).
 
 Rules: an atrativo's photos go only once its Mar row is on norteia-api (only validated
-records reach the platform); a destino's only once an atrativo of its município is, since
-that push is what creates the destination — and a 404 still leaves it pending, no error.
+records reach the platform); a destino's once an atrativo of its município is (that push
+creates the destination) or its editorial_destinations row is — and a 404 still leaves it
+pending, no error.
 2xx stamps pushed_at; a permanent 4xx stamps push_error.
 """
 
@@ -23,7 +24,14 @@ from brave.clients.factory import Clients
 from brave.clients.image_store import LocalImageStore
 from brave.clients.norteia_api import NorteiaApiClient
 from brave.config.settings import AppConfig
-from brave.core.models import EntityImage, Image, MarRecord, NascenteRecord, RioRecord
+from brave.core.models import (
+    EditorialDestination,
+    EntityImage,
+    Image,
+    MarRecord,
+    NascenteRecord,
+    RioRecord,
+)
 from brave.tasks import pipeline
 
 pytestmark = pytest.mark.integration
@@ -208,6 +216,40 @@ def test_destino_waits_for_an_atrativo_of_its_municipio_and_404_stays_pending(h)
     assert route.call_count == 1  # the lonely destino was never sent
     h.session.expire_all()
     assert (ready.pushed_at, ready.push_error, lonely.pushed_at) == (None, None, None)
+
+
+def test_destino_created_by_the_editorial_push_gets_its_photo(h) -> None:
+    sent_at = datetime.now(UTC)
+    outbox = {
+        "ibge:ZZ:7777771": {"pushed_at": sent_at},
+        "ibge:ZZ:7777772": {},  # never sent
+        "ibge:ZZ:7777773": {"pushed_at": sent_at, "push_error": "422: no"},
+    }
+    for key, state in outbox.items():
+        ibge = key.rsplit(":", 1)[-1]
+        _rio(h, key, "destination", municipio=ibge)
+        h.session.add(
+            EditorialDestination(
+                source_ref=key,
+                uf="ZZ",
+                municipio_ibge=ibge,
+                tourist_name="Vila",
+                fields={"offer_type": "main"},
+                **state,
+            )
+        )
+    h.session.flush()
+    sent, never, rejected = [_photo(h, key, "destination") for key in outbox]
+
+    with respx.mock:
+        route = respx.post(MEDIA).mock(return_value=httpx.Response(201, json={"created": True}))
+        assert pipeline.push_pending_media.run() == 1
+
+    assert route.call_count == 1
+    assert b"ibge:ZZ:7777771" in route.calls.last.request.content
+    h.session.expire_all()
+    assert sent.pushed_at is not None
+    assert (never.pushed_at, never.push_error, rejected.pushed_at) == (None, None, None)
 
 
 def test_permanent_4xx_is_recorded_and_repush_clears_it(h) -> None:

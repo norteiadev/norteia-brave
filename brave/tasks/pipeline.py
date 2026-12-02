@@ -557,13 +557,13 @@ def pending_media_filter() -> list:
     Reviewed, not sent, not removed, not permanently rejected — and the entity is on
     norteia-api:
     an atrativo once its active Mar row was pushed (only validated records reach the
-    platform); a destino once an atrativo of its município was, because that push is what
-    creates the destination (the destino block). The destino rule is a proxy: the API's
-    404 still leaves the row pending.
+    platform); a destino once an atrativo of its município was (that push creates the
+    destination, the destino block) or once its own editorial_destinations row was pushed.
+    The destino rule is a proxy: the API's 404 still leaves the row pending.
     """
     from sqlalchemy import and_, exists, or_  # noqa: PLC0415
 
-    from brave.core.models import EntityImage, MarRecord  # noqa: PLC0415
+    from brave.core.models import EditorialDestination, EntityImage, MarRecord  # noqa: PLC0415
 
     on_api = and_(
         MarRecord.superseded_by_id.is_(None),
@@ -577,6 +577,11 @@ def pending_media_filter() -> list:
         on_api,
         EntityImage.canonical_key == func.concat("ibge:", RioRecord.uf, ":", RioRecord.municipio_id),
     )
+    editorial_on_api = exists().where(
+        EditorialDestination.source_ref == EntityImage.canonical_key,
+        EditorialDestination.pushed_at.is_not(None),
+        EditorialDestination.push_error.is_(None),
+    )
     return [
         EntityImage.reviewed_at.is_not(None),
         EntityImage.pushed_at.is_(None),
@@ -584,7 +589,10 @@ def pending_media_filter() -> list:
         EntityImage.push_error.is_(None),
         or_(
             and_(EntityImage.entity_type == "attraction", atrativo_on_api),
-            and_(EntityImage.entity_type == "destination", or_(atrativo_on_api, city_on_api)),
+            and_(
+                EntityImage.entity_type == "destination",
+                or_(atrativo_on_api, city_on_api, editorial_on_api),
+            ),
         ),
     ]
 
