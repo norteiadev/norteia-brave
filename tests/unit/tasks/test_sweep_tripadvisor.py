@@ -140,7 +140,8 @@ def _run_sweep_with_stub_client(stub_client_class, fake_redis, monkeypatch):
     # Patch the atrativos produce() to actually call the stub client
     # and propagate its errors (destinos step removed — oa3).
     async def _stub_produce(
-        uf, run_rio=True, enrich_reviews=False, redis=None, max_per_uf=None, start_page=1
+        uf, run_rio=True, enrich_reviews=False, redis=None, max_per_uf=None, start_page=1,
+        start_category=None,
     ):
         # Errors originate from the atrativos path (no destinos step — oa3).
         # enrich_reviews accepted because the per-UF path now passes enrich_reviews=True.
@@ -822,6 +823,7 @@ class TestSweepTripAdvisorTaConfig:
                 redis: Any = None,
                 max_per_uf: int | None = None,
                 start_page: int = 1,
+                start_category: str | None = None,
             ) -> None:
                 # Record produce() kwargs so the per-UF enrich_reviews wiring is assertable.
                 captured["produce_enrich_reviews"] = enrich_reviews
@@ -1438,7 +1440,8 @@ class TestPerUfPlacesOffAndBudget:
         assert captured["start_page"] == 1
         # The continuation resumes at the cut page, not page 1 (no re-listing of pages done).
         assert sent == [{
-            "args": ("ES", "nascente_rio"), "max_per_uf": None, "start_page": 81, "run_id": claimed,
+            "args": ("ES", "nascente_rio"), "max_per_uf": None, "start_page": 81,
+            "start_category": None, "run_id": claimed,
         }]
         # The continuation holds the token: without the hand-over the run would be done.
         assert collection_engine.get_status(rc)["state"] == collection_engine.RUNNING
@@ -1485,5 +1488,6 @@ class TestPerUfPlacesOffAndBudget:
 
         # Progress since page 1 resets the back-off counter; pages 1-41 are not re-listed.
         assert sent == [{
-            "max_per_uf": None, "start_page": 42, "run_id": None, "backoffs": 1, "countdown": 30,
+            "max_per_uf": None, "start_page": 42, "start_category": None, "run_id": None,
+            "backoffs": 1, "countdown": 30,
         }]

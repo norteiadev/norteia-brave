@@ -102,6 +102,9 @@ _PROBE_LOCATION_ID = 2325503
 # The page loop is clamped to this regardless of start_page + max_pages (LOW-3 fix).
 _TA_MAX_PAGE: int = 334
 _TA_MAX_OFFSET: int = 9990
+# totalResults at the cap is the cap itself, not the listing size (#151): the UF is listed
+# per attraction category instead, none of which comes near 10000 (SP's largest: ~2100).
+_TA_CAP_RESULTS: int = 10000
 
 # Marker identifying a FlexCard attraction section inside the embedded JSON island.
 _TA_FLEXCARD_TYPENAME: str = "WebPresentation_SingleFlexCardSection"
@@ -163,6 +166,28 @@ def _retry_after_seconds(resp: httpx.Response) -> float | None:
 def _is_datadome_challenge(resp: httpx.Response) -> bool:
     """A captcha wall (blocked session), not plain throttling."""
     return "x-datadome" in resp.headers or "captcha-delivery.com" in resp.text
+
+
+def _category_codes(result0: Any) -> list[str]:
+    """Category codes of a listing page (``filters[name=category].values[].value``), in order."""
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("name") == "category" and isinstance(node.get("values"), list):
+                found.extend(
+                    str(v["value"]) for v in node["values"]
+                    if isinstance(v, dict) and str(v.get("value") or "").isdigit()
+                )
+                return
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(result0.get("filters") if isinstance(result0, dict) else None)
+    return list(dict.fromkeys(found))
 
 
 def _graphql_errors(data: Any) -> list[str] | None:
@@ -258,6 +283,8 @@ class TripAdvisorClient:
         self._page_errors_in_a_row = 0  # attraction pages without the block; same rule
         # geoId → listing size in pages, from the first page's totalResults (sweep monitor)
         self.listing_pages: dict[int, int] = {}
+        # geoId → category codes of a listing that hit the 10000-result cap (#151)
+        self.capped_categories: dict[int, list[str]] = {}
 
     # ------------------------------------------------------------------
     # Persistent HTTP client (opt-in: ``async with ta_client:`` around a sweep)
@@ -1186,7 +1213,11 @@ class TripAdvisorClient:
                 await asyncio.sleep(throttle)
 
     async def fetch_attractions_paginated_gql(
-        self, geo_id: int, start_page: int = 1, max_pages: int = _TA_MAX_PAGE
+        self,
+        geo_id: int,
+        start_page: int = 1,
+        max_pages: int = _TA_MAX_PAGE,
+        category: str | None = None,
     ) -> AsyncIterator[tuple[int, list[dict]]]:
         """Stream AttractionsFusion attractions page-by-page over GraphQL (POC-confirmed).
 
@@ -1210,6 +1241,9 @@ class TripAdvisorClient:
                 (SSRF guard, mirrors ``fetch_attractions_paginated``).
             start_page: 1-based page to start from (resume support; page 1 = offset 0).
             max_pages: Number of pages to attempt from start_page (clamped to cap).
+            category: TA attraction category code (``filters: category``); ``None`` = the
+                whole listing. An unfiltered listing reporting the 10000-result cap
+                records its category codes in ``capped_categories[geo_id]`` (#151).
 
         Yields:
             ``(offset, cards)`` per page — ``offset = (page-1)*30``, ``cards`` the
@@ -1258,7 +1292,9 @@ class TripAdvisorClient:
                             },
                             "routeParameters": {
                                 "geoId": geo_id,
-                                "filters": [],
+                                "filters": (
+                                    [{"id": "category", "value": [category]}] if category else []
+                                ),
                                 "contentType": "attraction",
                                 "webVariant": "AttractionsFusion",
                                 # Page 1 sends pagee="0" — MUST be explicit (absent → 0 cards).
@@ -1330,6 +1366,10 @@ class TripAdvisorClient:
                 status = result0.get("status") if isinstance(result0, dict) else None
                 if not (isinstance(status, dict) and status.get("success") is False):
                     break
+                if offset >= _TA_MAX_OFFSET:
+                    # TA serves nothing from result 10000 on: the cap is the listing's end.
+                    logger.info("ta_listing_cap_reached", offset=offset, category=category)
+                    return
                 if attempt == max_retries:
                     raise TransientError(
                         f"TripAdvisor listing soft-failed {attempt + 1}x at offset={offset}"
@@ -1340,6 +1380,8 @@ class TripAdvisorClient:
             if isinstance(reported_total, int) and reported_total > 0:
                 total_results = reported_total
                 self.listing_pages[geo_id] = min(-(-reported_total // 30), _TA_MAX_PAGE)
+                if category is None and reported_total >= _TA_CAP_RESULTS:
+                    self.capped_categories[geo_id] = _category_codes(result0)
             cards = self._parse_attractions_page(sections)
             logger.info(
                 "ta_paginated_gql_page",
@@ -1347,6 +1389,7 @@ class TripAdvisorClient:
                 page=page,
                 pages_total=self.listing_pages.get(geo_id),
                 card_count=len(cards),
+                category=category,
             )
 
             if not cards:

@@ -72,7 +72,11 @@ class NullTripAdvisorClient:
         yield  # pragma: no cover  (unreachable; marks this an async generator)
 
     async def fetch_attractions_paginated_gql(
-        self, geo_id: int, start_page: int = 1, max_pages: int = 334
+        self,
+        geo_id: int,
+        start_page: int = 1,
+        max_pages: int = 334,
+        category: str | None = None,
     ) -> AsyncIterator[tuple[int, list[dict[str, Any]]]]:
         """Yield nothing — offline stub performs no scraping (T-11-01-03).
 

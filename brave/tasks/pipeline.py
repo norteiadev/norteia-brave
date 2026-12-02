@@ -939,6 +939,7 @@ def sweep_tripadvisor(
     run_id: str | None = None,
     fresh: bool = False,
     backoffs: int = 0,
+    start_category: str | None = None,
 ) -> None:
     """TripAdvisor sweep for one UF — atrativos only, parent destinos from authoritative Rio records (Mtur/IBGE) (oa3).
 
@@ -987,6 +988,7 @@ def sweep_tripadvisor(
         fresh:         Ignore a stored unfinished run (bulk hash / per-UF uf_pages cursor)
                        and start at start_page.
         backoffs:      Consecutive 429 back-offs this chain already took (internal).
+        start_category: TA category a per-category UF sweep resumes in (#151, internal).
 
     A TA 429 (SourceRateLimitError) is not a dead session: the producer re-enqueues itself
     after Retry-After (up to _MAX_RATE_LIMIT_BACKOFFS in a row) instead of turning the motor
@@ -1209,8 +1211,11 @@ def sweep_tripadvisor(
             )
             # A parcial run (pause, dead session, crash) left its page in uf_pages: a new
             # start resumes there instead of re-listing the UF. Continuations pass theirs.
-            if start_page == 1 and not fresh and max_per_uf is None:
+            # A UF over TA's 10000-result cap is listed per category (#151): the cursor
+            # carries the category too.
+            if start_page == 1 and start_category is None and not fresh and max_per_uf is None:
                 start_page = sweep_progress.get_uf_resume_page(engine_rc, uf) or 1
+                start_category = sweep_progress.get_uf_resume_category(engine_rc, uf)
             # Per-UF path enriches review recency (fetch_recent_review per card) so
             # atualidade lifts the reliability score. The bulk_national branch above leaves
             # enrichment OFF (no per-card review calls at 10k scale).
@@ -1229,6 +1234,7 @@ def sweep_tripadvisor(
                                 redis=engine_rc,
                                 max_per_uf=max_per_uf,
                                 start_page=start_page,
+                                start_category=start_category,
                             ),
                             _time_budget(self),
                         ),
@@ -1246,6 +1252,7 @@ def sweep_tripadvisor(
                 chained = _hand_over(
                     sweep_tripadvisor, uf, depth, run_id=run_id, max_per_uf=max_per_uf,
                     start_page=getattr(atrativos_ingest, "resume_page", start_page),
+                    start_category=getattr(atrativos_ingest, "resume_category", start_category),
                 )
                 ok = chained
                 return
@@ -1297,8 +1304,10 @@ def sweep_tripadvisor(
         if rc is None:
             # Per-UF: resume at the page the 429 hit, not page 1 (pages before it are done).
             resume = getattr(atrativos_ingest, "resume_page", start_page)
-            progressed = resume > start_page
+            resume_category = getattr(atrativos_ingest, "resume_category", start_category)
+            progressed = resume > start_page or resume_category != start_category
             kwargs["start_page"] = resume
+            kwargs["start_category"] = resume_category
         else:
             done_now = sweep_progress.get_progress(rc)["pages_done"] - (pages_before or 0)
             progressed = done_now > 0

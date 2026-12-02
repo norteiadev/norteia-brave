@@ -6,6 +6,8 @@
 #   RELATÓRIO run=1a2b3c4d running · SC pág 81/134 · atrativos 1781 (+320) · destinos 120 (+12) · falhas 0
 # Page "x" is the TA listing size, read from the first page's totalResults
 # (Redis brave:ta:sweep:uf_pages, written by the per-UF producer).
+# A UF over TA's 10000-result cap is listed per category (#151): "c47:12/71" = category 47,
+# page 12 of that category's 71.
 TAG=sweep; . "$(dirname "$0")/_lib.sh"
 INTERVAL="${MONITOR_INTERVAL:-30}"
 REPORT="${MONITOR_REPORT:-600}"
