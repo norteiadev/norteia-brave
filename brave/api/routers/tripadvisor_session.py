@@ -71,10 +71,11 @@ class SessionInjectBody(BaseModel):
         ),
     )
     query_ids: dict[str, str] = Field(
-        ...,
+        default_factory=dict,
         description=(
             "GraphQL preRegisteredQueryId map (e.g. {'destinations': '<16-hex-id>'}). "
-            "Must have at least one entry."
+            "Optional: the listing qid is pinned in the client, and since 02/12/2026 TA's "
+            "listing page makes no GraphQL call to capture, so the cURL is the page GET."
         ),
     )
     user_agent: str = Field(..., description="Browser User-Agent string from the capture session.")
@@ -99,11 +100,9 @@ class SessionInjectBody(BaseModel):
 
     @model_validator(mode="after")
     def _validate_non_empty(self) -> "SessionInjectBody":
-        """Reject empty cookies or query_ids dicts."""
+        """Reject an empty cookies dict (the canary judges the session itself)."""
         if not self.cookies:
             raise ValueError("cookies must be non-empty")
-        if not self.query_ids:
-            raise ValueError("query_ids must have at least one entry")
         return self
 
 

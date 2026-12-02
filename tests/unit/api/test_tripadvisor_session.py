@@ -5,7 +5,7 @@ Tests:
   - POST /api/v1/tripadvisor/session: malformed body → 422 (no Redis write)
   - POST /api/v1/tripadvisor/session: extra field → 422 (Pydantic extra=forbid)
   - POST /api/v1/tripadvisor/session: empty cookies → 422
-  - POST /api/v1/tripadvisor/session: empty query_ids → 422
+  - POST /api/v1/tripadvisor/session: no query_ids → accepted
   - POST /api/v1/tripadvisor/session: body > 64 KB → 422
   - POST /api/v1/tripadvisor/session: canary fail (SessionExpiredError) → key deleted + 422
   - POST /api/v1/tripadvisor/session: canary empty result → key deleted + 422
@@ -169,15 +169,15 @@ def test_inject_empty_cookies_422(authed_client, fake_redis):
 
 
 # ---------------------------------------------------------------------------
-# Empty query_ids → 422
+# No query_ids → accepted (02/12/2026: the capture is the listing page GET)
 # ---------------------------------------------------------------------------
 
 
-def test_inject_empty_query_ids_422(authed_client, fake_redis):
-    """POST with query_ids={} → 422 (≥1 entry validation)."""
-    body = {**_VALID_BODY, "query_ids": {}}
+def test_inject_without_query_ids_is_not_a_422(authed_client, fake_redis):
+    """The listing qid is pinned in the client; a page-GET capture has no qid to send."""
+    body = {k: v for k, v in _VALID_BODY.items() if k != "query_ids"}
     resp = authed_client.post("/api/v1/tripadvisor/session", json=body)
-    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert resp.status_code != 422, f"Expected no validation error, got: {resp.text}"
 
 
 # ---------------------------------------------------------------------------

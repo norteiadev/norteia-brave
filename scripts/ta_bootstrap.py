@@ -2,7 +2,9 @@
 """TripAdvisor session-injection bootstrap helper (TA-09).
 
 Parses a DevTools "Copy as cURL (bash)" string and POSTs the extracted
-cookies + query_ids to POST /api/v1/tripadvisor/session.
+cookies (+ query_ids when the capture is a GraphQL POST) to POST /api/v1/tripadvisor/session.
+The usual capture is the GET of an Attractions listing page: TA's listing stopped calling
+GraphQL in the browser (02/12/2026), and the listing qid is pinned in the client.
 
 stdlib-only — runs before the venv is activated.
 """
@@ -326,16 +328,12 @@ def main() -> None:
 
     cookie_count = len(payload.get("cookies", {}))
     query_ids = payload.get("query_ids", {})
+    # query_ids may be empty: since 02/12/2026 the listing page makes no GraphQL call, so
+    # the capture is the page GET. The sweep's listing qid is pinned in the client.
     print(f"Parsed: {cookie_count} cookies, query_ids={query_ids}")
-    # WR-05: show the operator ground truth, not a heuristic guess — did the
-    # capture actually contain the confirmed AttractionsFusion listing qid?
-    if LISTING_QID in query_ids.values():
-        print(f"listing qid confirmed: {LISTING_QID} present in capture")
-    else:
+    if "datadome" not in payload.get("cookies", {}):
         print(
-            f"listing qid NOT confirmed: known listing qid {LISTING_QID} was NOT "
-            "captured — you likely captured a non-listing request. Re-capture a "
-            "POST from the Attractions listing page.",
+            "Warning: no datadome cookie in the capture; the canary will refuse it.",
             file=sys.stderr,
         )
     print(
