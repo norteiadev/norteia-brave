@@ -54,7 +54,7 @@ Read the line, find its row, act. Rows marked **benign** need no action; say so 
 | Event | Cause | Action |
 |---|---|---|
 | `sweep_tripadvisor_session_fail_fast`, engine → DESLIGADO | TA 403/captcha: session dead | Ask the user for a fresh paginação cURL (see **TA session** below; a CAPTCHA pending in their browser first), inject, restart the sweep. Already-ingested cards are skipped. |
-| `PersistedQueryNotFound`, `ta_keepalive_error error_type=SourceSchemaError`, inject returns 503 `canary_unverified` | TA rotated the listing qid | Ask the user for a listing cURL; take the `preRegisteredQueryId` of the batch item whose variables carry `request.routeParameters.pagee`; set `BRAVE_TA_QUERY_ID_OVERRIDE={"listing":"<qid>"}` in `.env`; `docker compose up -d api worker beat`; inject the session. Then update `_LISTING_QID_GQL` in `brave/domains/tripadvisor/client.py` in a PR. |
+| `PersistedQueryNotFound`, `ta_keepalive_error error_type=SourceSchemaError`, inject returns 503 `canary_unverified` | TA rotated the listing qid | Since 02/12/2026 DevTools shows no listing GraphQL call, so the new qid has to be found in the page's JS bundles (Sources › search `AttractionsFusion` / `preRegisteredQueryId`; not yet tried) and confirmed from the console with a POST to `/data/graphql/ids` (`status.success`, `totalResults`); set `BRAVE_TA_QUERY_ID_OVERRIDE={"listing":"<qid>"}` in `.env`; `docker compose up -d api worker beat`; inject the session. Then update `_LISTING_QID_GQL` in `brave/domains/tripadvisor/client.py` in a PR. |
 | `sweep_tripadvisor_rate_limited` | TA 429 | Nothing: the task re-enqueues itself with `Retry-After` (max 5 without progress). Escalate only if it repeats with no new pages. |
 | `PAUSE_REASON {reason: daily_budget}` | Cost guard of the UTC day | Tell the user. Either wait for the UTC day to turn (beat resumes) or the user raises the cap. |
 | `PAUSE_REASON {reason: provider_balance}` / `task_provider_balance` | A provider's credit is exhausted (Places key `total_cap_usd`, or Apify `APIFY_TOTAL_USD_CAP`) | Stop. Places: the user swaps `BRAVE_PLACES_API_KEY`. Apify: when `.env` holds spare keys (`BRAVE_APIFY_API_KEY_<N>`), swap to the next one without asking: after `FIM … parcial`, `scripts/apify_swap.sh BRAVE_APIFY_API_KEY_<N>` (sets the key and `APIFY_TOTAL_USD_CAP` = global counter + its credit; refuses a key under US$0.50, which Apify 402s). Otherwise the user recharges or adds a key. Then `docker compose up -d api worker beat`, check the worker's key suffix, and resume. Key order and state: Engram `brave/apify/rotacao-chaves`. |
@@ -72,12 +72,15 @@ Read the line, find its row, act. Rows marked **benign** need no action; say so 
 
 Only the user can capture it. Pre-flight requires **two** cURLs, both gitignored in `scripts/single_attraction/`. Capture them in Chrome, logged in on TripAdvisor. **Solve any CAPTCHA TripAdvisor shows first**: a cookie captured while one is pending dies within minutes (see below).
 
+Since 02/12/2026 TripAdvisor's listing page (now Vue) paginates without any `POST /data/graphql/ids` in the browser, so there is no GraphQL call to copy. Capture the **page load** itself: the inject only uses its cookies (`datadome`, `TASID`) and User-Agent, and the sweep's listing qid is pinned in the client (`_LISTING_QID_GQL`). The endpoint still answers that qid (checked 02/12 from the page: SP unfiltered `totalResults` 10000, category 47 2142).
+
 1. **Paginação → `ta_paginacao.curl`. This is the one to inject.**
-   - Open a UF's attractions listing on a **category** page, e.g. `https://www.tripadvisor.com.br/Attractions-g303370-Activities-c42-State_of_Minas_Gerais.html`. The unfiltered state page has no pagination, only "ver mais" links.
-   - Open DevTools › Network and clear it. Click **next page**, then Cmd+F `pagee`.
-   - Find the `POST /data/graphql/ids` whose payload has `routeParameters.pagee` and Copy as cURL (bash).
-   - Pre-flight compares its qid with the one the sweep sends. On 28/10 the category page sent `f636910242d1734a` while the pinned `0e26761de5110a17` kept working, so a mismatch is only a WARN. Act on it only on `PersistedQueryNotFound` (row above).
-2. **Página Brazil → `ta_brazil.curl`. This is the fallback.** Load `https://www.tripadvisor.com.br/Attractions-g294280-Activities-Brazil.html` and Copy as cURL any `POST /data/graphql/ids` it makes. It carries a fresh `datadome` too. Inject it when the paginação one fails the canary or probe.
+   - Open the UF's attractions listing, e.g. `https://www.tripadvisor.com.br/Attractions-g303598-Activities-State_of_Sao_Paulo.html`.
+   - DevTools › Network › filter **Doc**, reload, right-click the `Attractions-g…-Activities…` document › Copy › Copy as cURL (bash).
+   - Pre-flight checks it has a `datadome` cookie and comes from an `Attractions-g…-Activities` page.
+2. **Página Brazil → `ta_brazil.curl`. This is the fallback.** The same, on `https://www.tripadvisor.com.br/Attractions-g294280-Activities-Brazil.html`: Copy as cURL the document. It carries a fresh `datadome` too. Inject it when the paginação one fails the canary or probe.
+
+To check or rotate the listing qid (`PersistedQueryNotFound`), DevTools no longer shows it: from the listing page's console, POST the sweep's payload to `/data/graphql/ids` with the qid and look at `status.success` / `totalResults`.
 
 ```bash
 set -a; . ./.env; set +a
@@ -86,13 +89,13 @@ set -a; . ./.env; set +a
 
 When the cURL is in this Mac's clipboard, `scripts/ta_curl_paste.sh paginacao` saves it (0600, never printed) and runs this inject; `scripts/ta_curl_paste.sh brazil` only saves. Never capture it from an isolated or CDP-driven Chrome: DataDome flagged that profile on 03/11, and the user ruled it out.
 
-Done when you see `Session injected — canary result: ready`, then a pre-flight `OK    TA probe` and no `FAIL  cURL` line (the paginação qid WARN above is expected). A successful inject also clears the keepalive failure streak and the `needs_bootstrap` marker.
+Done when you see `Session injected — canary result: ready`, then a pre-flight `OK    TA probe` and no `FAIL  cURL` line. A successful inject also clears the keepalive failure streak and the `needs_bootstrap` marker.
 
 **A 403 that comes back within minutes of a fresh cURL means the browser itself is flagged.** On 28/10, two fresh cURLs had their attraction pages 403'd after 16 and 8 min. Re-injecting did not help. TripAdvisor had a CAPTCHA pending in the user's Chrome. After it was solved, a new cURL held for the rest of MG. The keep-alive does not cure it: it renews the session through the listing, which DataDome still lets through, while the flagged `datadome` cookie keeps 403ing the attraction pages (SP, 04/11). Only a fresh browser cURL fixes it, with no CAPTCHA needed.
 
 That same day an orphaned `ta_keepalive.py` from an old session had been pinging TA from the host every 5 min for 11 days: same IP, its own cookies. Pre-flight now WARNs on any such process. Kill it before a sweep.
 
-The canary checks the listing and one attraction page (`probe_page`). A 422 `invalid_session` with the listing fine therefore means DataDome is blocking the pages: check for a pending CAPTCHA, or inject the fallback cURL. A batch of telemetry/ad qids only fails before the canary, with a 422 on empty `query_ids`. Pre-flight's `check_curls` catches it first. Pre-flight's `TA probe` re-checks the live session right before the sweep.
+The canary checks the listing and one attraction page (`probe_page`). A 422 `invalid_session` with the listing fine therefore means DataDome is blocking the pages: check for a pending CAPTCHA, or inject the fallback cURL. Pre-flight's `TA probe` re-checks the live session right before the sweep.
 
 ## Token
 

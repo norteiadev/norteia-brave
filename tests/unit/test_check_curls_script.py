@@ -15,48 +15,56 @@ _spec = importlib.util.spec_from_file_location("check_curls", _SCRIPT)
 check_curls = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_curls)
 
-_LISTING = {
-    "variables": {"request": {"routeParameters": {"geoId": 303370, "pagee": "30"}}},
-    "extensions": {"preRegisteredQueryId": "0e26761de5110a17"},
-}
 _TELEMETRY = {
     "variables": {"events": []},
     "extensions": {"preRegisteredQueryId": "636d0b9184b2fc29"},
 }
 
 
-def _curl(batch: list, cookie: str = "datadome=abc; TASID=X", referer: str = "g303370") -> str:
+def _get(page: str, cookie: str = "datadome=abc; TASID=X") -> str:
+    """DevTools Copy-as-cURL of a page load (no body)."""
+    return (
+        f"curl 'https://www.tripadvisor.com.br/{page}' \\\n"
+        "  -H 'accept: text/html' \\\n"
+        f"  -b '{cookie}' \\\n"
+        "  -H 'user-agent: Mozilla/5.0'"
+    )
+
+
+def _post(batch: list, referer: str) -> str:
     return (
         "curl --url 'https://www.tripadvisor.com.br/data/graphql/ids' \\\n"
-        f"  -b '{cookie}' \\\n"
+        "  -b 'datadome=abc; TASID=X' \\\n"
         f"  -H 'referer: https://www.tripadvisor.com.br/Attractions-{referer}.html' \\\n"
         f"  --data-raw '{json.dumps(batch)}'"
     )
 
 
-@pytest.fixture(autouse=True)
-def _pinned_qid(monkeypatch):
-    monkeypatch.setenv("BRAVE_TA_QUERY_ID_OVERRIDE", '{"listing": "0e26761de5110a17"}')
+_SP = "Attractions-g303598-Activities-oa30-State_of_Sao_Paulo.html"
 
 
-def test_paginacao_passes_the_listing_pagee_post():
-    assert check_curls.paginacao(_curl([_TELEMETRY, _LISTING])) == ("", "")
+def test_paginacao_passes_the_listing_page_get():
+    """02/12/2026: TA's listing makes no GraphQL call; the page GET carries the cookies."""
+    assert check_curls.paginacao(_get(_SP)) == ("", "")
 
 
 def test_paginacao_needs_datadome():
-    problem, _ = check_curls.paginacao(_curl([_LISTING], cookie="TASID=X"))
+    problem, _ = check_curls.paginacao(_get(_SP, cookie="TASID=X"))
     assert "datadome" in problem
 
 
-def test_brazil_refuses_a_telemetry_only_batch():
-    """The inject would 422 on empty query_ids: pre-flight must fail it, not OK it."""
-    problem, _ = check_curls.brazil(_curl([_TELEMETRY], referer="g294280"))
-    assert "telemetria" in problem
+def test_paginacao_needs_a_listing_page():
+    problem, _ = check_curls.paginacao(_get("Attraction_Review-g303631-d1-Reviews-X.html"))
+    assert "listagem" in problem
+
+
+def test_brazil_accepts_a_telemetry_only_batch():
+    """The inject no longer needs query_ids (qid pinned): the cookies are what count."""
+    assert check_curls.brazil(_post([_TELEMETRY], referer="g294280")) == ("", "")
 
 
 def test_brazil_needs_the_brazil_page():
-    other = {"variables": {}, "extensions": {"preRegisteredQueryId": "7b2d1f78e3dc76a4"}}
-    problem, _ = check_curls.brazil(_curl([other], referer="g303370"))
+    problem, _ = check_curls.brazil(_get(_SP))
     assert "g294280" in problem
 
 

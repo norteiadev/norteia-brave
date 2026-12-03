@@ -1,7 +1,9 @@
 """Pre-flight check of the two TA cURLs a UF sync needs. One OK/WARN/FAIL line each.
 
-- Paginação (ta_paginacao.curl): the listing POST whose batch carries
-  request.routeParameters.pagee — the qid the sweep's pages ride on.
+- Paginação (ta_paginacao.curl): the GET of a UF's Attractions listing page
+  (Attractions-gNNN-Activities…) with its datadome cookie. Since 02/12/2026 TA's
+  listing makes no GraphQL call in the browser; the sweep's listing qid is pinned in
+  the client, so only the cookies matter.
 - Página Brazil (ta_brazil.curl): a load of the Brazil attractions page
   (g294280) with a fresh datadome cookie — DataDome 403s the attraction
   pages on a stale one while the listing still answers (24/10, 28/10).
@@ -10,10 +12,7 @@
 import contextlib
 import importlib.util
 import io
-import json
-import os
 import re
-import shlex
 import sys
 import time
 from pathlib import Path
@@ -21,29 +20,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 DIR = ROOT / "scripts" / "single_attraction"
 MAX_AGE_H = 6
-
-
-def split(curl: str) -> list[str]:
-    """shlex has no ANSI-C quoting: DevTools emits $'...' whenever a value has a quote or
-    non-ASCII ("São", "d'Ajuda") — decode it into a plain '...' token (as scripts/ta_bootstrap.py)."""
-    curl = re.sub(
-        r"\$'((?:[^'\\]|\\.)*)'",
-        lambda m: shlex.quote(
-            m.group(1).encode("latin-1", "backslashreplace").decode("unicode_escape")
-        ),
-        curl,
-        flags=re.DOTALL,
-    )
-    return shlex.split(curl.replace("\\\n", " "))
-
-
-def batch(curl: str) -> list:
-    tokens = split(curl)
-    for flag in ("--data-raw", "--data", "--data-binary", "-d"):
-        if flag in tokens and tokens.index(flag) + 1 < len(tokens):
-            body = json.loads(tokens[tokens.index(flag) + 1])
-            return body if isinstance(body, list) else [body]
-    return []
 
 
 def check(name: str, label: str, test) -> None:
@@ -69,7 +45,7 @@ def check(name: str, label: str, test) -> None:
 
 def injectable(curl: str) -> str:
     """What the inject would refuse, judged by the parser that builds its payload
-    (scripts/ta_bootstrap.py): no datadome cookie, or a batch of telemetry/ad qids only."""
+    (scripts/ta_bootstrap.py): no datadome cookie. The canary judges the rest."""
     spec = importlib.util.spec_from_file_location(
         "ta_bootstrap", ROOT / "scripts" / "ta_bootstrap.py"
     )
@@ -79,40 +55,15 @@ def injectable(curl: str) -> str:
         parsed = ta_bootstrap.parse_curl(curl)
     if "datadome" not in parsed["cookies"]:
         return "sem cookie datadome"
-    if not parsed["query_ids"]:
-        return "lote só de telemetria/anúncio — o inject o recusaria (422): copie outro POST"
     return ""
 
 
 def paginacao(curl: str) -> tuple[str, str]:
     if problem := injectable(curl):
         return problem, ""
-    items = [
-        i
-        for i in batch(curl)
-        if "pagee"
-        in json.dumps(i.get("variables", {}).get("request", {}).get("routeParameters", {}))
-    ]
-    if not items:
-        return "sem item com routeParameters.pagee — não é o POST da paginação", ""
-    qid = items[0].get("extensions", {}).get("preRegisteredQueryId", "")
-    pinned = listing_qid()
-    if pinned and qid != pinned:
-        return "", (
-            f"qid do navegador {qid} ≠ do Brave {pinned} — só age se o sweep der "
-            f'PersistedQueryNotFound: BRAVE_TA_QUERY_ID_OVERRIDE={{"listing":"{qid}"}}'
-        )
+    if not re.search(r"Attractions-g\d+-Activities", curl):
+        return "não veio de uma página de listagem (Attractions-g…-Activities)", ""
     return "", ""
-
-
-def listing_qid() -> str:
-    """The qid the sweep sends: the .env override, else _LISTING_QID_GQL in the client."""
-    override = json.loads(os.environ.get("BRAVE_TA_QUERY_ID_OVERRIDE") or "{}").get("listing")
-    if override:
-        return override
-    src = (ROOT / "brave" / "domains" / "tripadvisor" / "client.py").read_text(encoding="utf-8")
-    m = re.search(r'^_LISTING_QID_GQL: str = "(\w+)"', src, re.MULTILINE)
-    return m.group(1) if m else ""
 
 
 def brazil(curl: str) -> tuple[str, str]:
