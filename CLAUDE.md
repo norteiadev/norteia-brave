@@ -79,7 +79,7 @@ This milestone delivers the **entity-agnostic Brave core** plus its **first two 
 ## LLM provider decision (resolves PLANO §B.6 open question)
 | Item | Finding | Action |
 |------|---------|--------|
-| LLM models in use (11/2026) | **No DeepSeek.** Gemini 3.5 Flash-Lite (cascade writer since 12/2026, editorial validation and web source, Google AI Studio direct, `ATRATIVO_CASCADE_MODEL`) and Claude Sonnet 5.5 (voice, `atrativo_voice_model_slug`). The `deepseek_*` settings and the OpenRouter/DeepSeek path in `brave/clients/llm.py` are legacy from the original plan. **HIGH** | Pin slugs in config; `google/gemini-2.5-flash` via OpenRouter is the rollback without a deploy. |
+| LLM models in use (11/2026) | **No DeepSeek.** Gemini 3.5 Flash-Lite (cascade writer since 12/2026, editorial validation and web source, Google AI Studio direct, `ATRATIVO_CASCADE_MODEL`); the cascade's web search is **Parallel** (`api.parallel.ai`, `PARALLEL_API_KEY`, mode `turbo`), Tavily is legacy and Claude Sonnet 5.5 (voice, `atrativo_voice_model_slug`). The `deepseek_*` settings and the OpenRouter/DeepSeek path in `brave/clients/llm.py` are legacy from the original plan. **HIGH** | Pin slugs in config; `google/gemini-2.5-flash` via OpenRouter is the rollback without a deploy. |
 | `:nitro` throughput variant | `:nitro` is OpenRouter's throughput-optimized routing suffix — correct for batch/backend (latency-insensitive) extraction. **MEDIUM** | Keep `:nitro` for backend extraction/scoring/desmembramento. Do NOT use it where you need a specific provider's tool-calling fidelity (see gotcha). |
 | "Paid ≠ won't train" | Correct concern. Set `provider.data_collection: "deny"` in the OpenRouter request body **and** the account setting. **HIGH** | Enforce in the client wrapper; assert it in a unit test. |
 | WhatsApp conversation model | Claude Sonnet 5.5 via **native Anthropic SDK** (not OpenRouter) for conversation quality + direct quota/streaming control. **HIGH** | Keep the split exactly as planned. |
@@ -182,7 +182,7 @@ a site that blocks the crawler is asked for access instead. Guarded by
 
 - `brave/core/` — entity-agnostic pipeline: `nascente/` → `rio/` (dedup/normalize/route) → `score/` → `mar/` / `dlq/`, plus `engine.py`, `models.py`, `repositories/`.
 - `brave/domains/` — collection lanes: `tripadvisor/` (sweep, destinos, atrativos, scoring), `places/` (Google Places discovery/enrichment, copywriter), `images/`, `manual/` (steward-authored CRUD records); shared `base.py`.
-- `brave/clients/` — external boundary (LLM, Places, Apify, Tavily, Wikimedia, Nominatim, WhatsApp, norteia-api), most with a `null_*` offline twin; `factory.py` is the one seam picking real vs null (`run_real_externals`).
+- `brave/clients/` — external boundary (LLM, Places, Apify, Parallel, Wikimedia, Nominatim, WhatsApp, norteia-api), most with a `null_*` offline twin; `factory.py` is the one seam picking real vs null (`run_real_externals`).
 - `brave/api/` (FastAPI routers) · `brave/tasks/` (Celery app, beat schedule, pipeline tasks) · `brave/config/` (settings + DB runtime overlay) · `brave/observability/` (audit, cost guard, LLM tracker) · `brave/compliance/` (LGPD/BSP gate before every WhatsApp send, consent log) · `brave/shared/` (DTOs, helpers).
 - `alembic/` migrations · `tests/` (unit, contract, integration, observability) + co-located `brave/domains/*/tests` · `scripts/` (`app.sh`, `seed_config.py`/`seed_reference_data.py`, TA sweeps, imports, POCs).
 - `dashboard/` — Painel Next.js (territorial CMS), served at `/painel`.
