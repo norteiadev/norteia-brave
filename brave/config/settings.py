@@ -399,6 +399,10 @@ class ImagesConfig(BaseSettings):
     # Requests to each Wikimedia service (WDQS, Commons API, upload) go out in series, this
     # far apart; the three services overlap.
     min_interval_s: float = 1.0
+    # WDQS queries in flight at once (~3 s each, the lane's bottleneck; WDQS allows a few per
+    # client). Still ``min_interval_s`` between query starts; 1 = strictly serial. The Commons
+    # API and the upload server stay serial.
+    wdqs_concurrency: int = Field(default=2, ge=1, le=5)
     # Entities in flight at once in a chunk: enough to keep the three services busy (each
     # stays serial in WikimediaClient, so more only queues). Each one holds a pooled DB
     # connection through its downloads, so it stays under the engine pool (5 + 10 overflow).
