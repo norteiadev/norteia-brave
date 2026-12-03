@@ -29,7 +29,8 @@ def client(monkeypatch: pytest.MonkeyPatch):
     from brave.clients.wikimedia import WikimediaClient
 
     return WikimediaClient(
-        config=ImagesConfig(min_interval_s=0, backoff_s=0), redis=fakeredis.FakeRedis()
+        config=ImagesConfig(min_interval_s=0, backoff_s=0, wdqs_concurrency=1),
+        redis=fakeredis.FakeRedis(),
     )
 
 
@@ -352,3 +353,102 @@ async def test_a_429_holds_the_whole_lane(monkeypatch: pytest.MonkeyPatch, heade
 
     assert ttls[1] > (hold - 1) * 1000  # the other processes see the hold
     assert max(slept) > hold - 1  # and this one waited it out
+
+
+def _wdqs_probe(delay: float = 0.05):
+    """A respx WDQS handler that records when each request starts and how many overlap."""
+    import asyncio
+    import time
+
+    state = {"now": 0, "peak": 0, "starts": []}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        state["starts"].append(time.monotonic())
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(delay)
+        state["now"] -= 1
+        return httpx.Response(200, json={"results": {"bindings": []}})
+
+    return handler, state
+
+
+async def _municipios(client, n: int) -> None:
+    import asyncio
+
+    await asyncio.gather(*(client.municipio(str(i)) for i in range(n)))
+
+
+@pytest.mark.parametrize(("limit", "peak"), [(1, 1), (2, 2)])
+async def test_wdqs_runs_up_to_wdqs_concurrency_queries_at_once(
+    monkeypatch: pytest.MonkeyPatch, limit: int, peak: int
+) -> None:
+    """WDQS (~3 s a query) was the image lane's bottleneck with one query at a time; its
+    policy allows a few per client. ``wdqs_concurrency`` = 1 keeps the old serial lane."""
+    monkeypatch.setenv("RUN_REAL_EXTERNALS", "true")
+    from brave.clients.wikimedia import WikimediaClient
+
+    client = WikimediaClient(
+        config=ImagesConfig(min_interval_s=0, backoff_s=0, wdqs_concurrency=limit),
+        redis=fakeredis.FakeRedis(),
+    )
+    handler, state = _wdqs_probe()
+    with respx.mock:
+        respx.post(WDQS).mock(side_effect=handler)
+        await _municipios(client, 4)
+
+    assert state["peak"] == peak
+
+
+def test_wdqs_concurrency_defaults_to_two() -> None:
+    assert ImagesConfig().wdqs_concurrency == 2
+
+
+async def test_parallel_wdqs_queries_still_start_min_interval_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_REAL_EXTERNALS", "true")
+    from brave.clients.wikimedia import WikimediaClient
+
+    client = WikimediaClient(
+        config=ImagesConfig(min_interval_s=0.2, backoff_s=0, wdqs_concurrency=2),
+        redis=fakeredis.FakeRedis(),
+    )
+    handler, state = _wdqs_probe(delay=0.5)
+    with respx.mock:
+        respx.post(WDQS).mock(side_effect=handler)
+        await _municipios(client, 3)
+
+    starts = state["starts"]
+    assert state["peak"] == 2
+    assert all(b - a >= 0.18 for a, b in zip(starts, starts[1:], strict=False))
+
+
+async def test_a_429_holds_the_other_wdqs_slot_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 429 on one of the parallel queries holds the lane for every slot: the query that
+    was already waiting its turn does not start inside the hold."""
+    import asyncio
+    import time
+
+    monkeypatch.setenv("RUN_REAL_EXTERNALS", "true")
+    from brave.clients import wikimedia
+    from brave.clients.wikimedia import WikimediaClient
+
+    monkeypatch.setattr(wikimedia, "_retry_after", lambda resp: 0.5)
+    client = WikimediaClient(
+        config=ImagesConfig(min_interval_s=0.2, backoff_s=0, wdqs_concurrency=2),
+        redis=fakeredis.FakeRedis(),
+    )
+    starts: list[float] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        starts.append(time.monotonic())
+        if len(starts) == 1:
+            await asyncio.sleep(0.05)  # the 429 lands while the neighbour waits its turn
+            return httpx.Response(429)
+        return httpx.Response(200, json={"results": {"bindings": []}})
+
+    with respx.mock:
+        respx.post(WDQS).mock(side_effect=answer)
+        await asyncio.gather(client.municipio("1"), client.municipio("2"))
+
+    assert len(starts) == 3  # the 429, the neighbour, the retry
+    assert min(starts[1:]) - starts[0] >= 0.45

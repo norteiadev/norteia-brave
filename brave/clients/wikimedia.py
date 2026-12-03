@@ -8,8 +8,9 @@ House rules, all verified against the live services:
   - Requests go out in SERIES per service (Robot policy: Action API concurrency 1, upload
     server ≤2, WDQS ≤5 per IP): WDQS, the Commons API and the upload server each get their
     own lane — a local lock held through the request plus a Redis slot shared by every
-    worker process, ``min_interval_s`` apart. Different services overlap. A Commons API
-    request that took >1 s holds that lane for 5 s (Robot policy, Action API rule 4).
+    worker process, ``min_interval_s`` apart. Different services overlap. The WDQS lane
+    takes ``wdqs_concurrency`` queries at once (default 2), still ``min_interval_s`` apart.
+    A Commons API request that took >1 s holds that lane for 5 s (Robot policy, Action API rule 4).
   - A 429 holds the service's lane for Retry-After (else 30 s) in every worker process, so
     the other processes stop asking while the server's window runs out.
   - Commons answers HTTP 200 with ``{"error": {"code": "cirrussearch-too-busy-error"}}``
@@ -186,7 +187,7 @@ class WikimediaClient:
         self._config = config
         self._redis = redis
         self._not_before: dict[str, float] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, asyncio.Semaphore] = {}
         self._hc: httpx.AsyncClient | None = None
 
     def _new_http(self) -> httpx.AsyncClient:
@@ -216,10 +217,14 @@ class WikimediaClient:
     async def _pace(self, lane: str) -> None:
         """Wait out the lane's local gap, then take its cross-process slot (best-effort, as
         in nominatim.py)."""
-        gap = self._not_before.get(lane, 0.0) - time.monotonic()
-        if gap > 0:
-            await asyncio.sleep(gap)
-        self._not_before[lane] = time.monotonic() + self._config.min_interval_s
+        # Reserve the start before sleeping: parallel callers (wdqs) must not read the same gap.
+        # A 429 hold also sits in the Redis slot below, so a caller already waiting its turn
+        # waits the hold out too.
+        now = time.monotonic()
+        start = max(now, self._not_before.get(lane, 0.0))
+        self._not_before[lane] = start + self._config.min_interval_s
+        if start > now:
+            await asyncio.sleep(start - now)
         px = int(self._config.min_interval_s * 1000)
         if px <= 0:
             return
@@ -249,10 +254,11 @@ class WikimediaClient:
     async def _send(self, lane: str, method: str, url: str, *, api: bool = False, **kw: Any) -> httpx.Response:
         """One paced request with retry, in series within ``lane`` (wdqs / api / upload):
         the lane's lock is held through the request (never through the retry backoff), so
-        this process never has two in flight on one service. ``api=True`` also checks
-        Commons' 200-with-error."""
+        this process never has two in flight on one service (wdqs:
+        ``wdqs_concurrency``). ``api=True`` also checks Commons' 200-with-error."""
         cfg = self._config
-        lock = self._locks.setdefault(lane, asyncio.Lock())
+        slots = cfg.wdqs_concurrency if lane == "wdqs" else 1
+        lock = self._locks.setdefault(lane, asyncio.Semaphore(slots))
         async for attempt in AsyncRetrying(
             retry=retry_if_exception(_retryable),
             stop=stop_after_attempt(cfg.max_attempts),
