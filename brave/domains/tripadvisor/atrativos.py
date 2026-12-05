@@ -60,7 +60,12 @@ from brave.core.models import (
 from brave.core.nascente.service import store_raw
 from brave.core.quarantine import quarantine_poison
 from brave.core.rio.persist import persist_normalized
-from brave.core.rio.routing import STICKY_DLQ_REASONS, process_nascente_record, route_by_score
+from brave.core.rio.routing import (
+    MUNICIPIO_STEWARD_KEY,
+    STICKY_DLQ_REASONS,
+    process_nascente_record,
+    route_by_score,
+)
 from brave.domains.tripadvisor import sweep_progress
 from brave.domains.tripadvisor.client import SessionExpiredError
 from brave.domains.tripadvisor.ibge import (
@@ -153,10 +158,23 @@ _TA_CONCURRENCY = 4
 
 # Written for the place where the bulk put a card; stale once TA page moves it (_apply_ta_geo).
 _MOVED_STALE_KEYS = (
-    "place_id_cache", "google_place_id", "distrito_name", "distrito_code",
-    "distrito_municipio_ibge", "weekday_text", "phone", "website", "address", "price_level",
-    "signal", "google_fetched_at", "most_recent_review_at", "descricao_editorial",
-    "descricao_rascunho", "descricao_gate", "descricao_groundedness",
+    "place_id_cache",
+    "google_place_id",
+    "distrito_name",
+    "distrito_code",
+    "distrito_municipio_ibge",
+    "weekday_text",
+    "phone",
+    "website",
+    "address",
+    "price_level",
+    "signal",
+    "google_fetched_at",
+    "most_recent_review_at",
+    "descricao_editorial",
+    "descricao_rascunho",
+    "descricao_gate",
+    "descricao_groundedness",
 )
 
 logger = structlog.get_logger(__name__)
@@ -174,19 +192,40 @@ def _source_ref(entity: dict[str, Any]) -> str:
 # Norteia, whatever their reviews), transport, services and commercial leisure. The pt-BR
 # labels of the listing card (primaryInfo.text); "Passeios ..."/"Excursões ..." are prefixes.
 _NOT_ATRATIVO_PREFIXES = ("Passeios", "Excursões", "Viagens de um dia", "Táxis", "Aulas", "Locação")
-_NOT_ATRATIVO = frozenset({
-    "Lojas de departamento", "Serviços de ônibus", "Sistemas de transporte público",
-    "Spas", "Academias de ginástica", "Complexos esportivos", "Surfe e windsurfe",
-    "Stand-up paddle", "Caiaque e canoagem", "Caminhadas", "Cinemas",
-    "Centros de entretenimento e jogos", "Pistas de boliche", "Jogos de fuga", "Baladas",
-    "Bares e clubes", "Cervejarias", "Clubes com piscina e praia",
-    "Trilhas para quadriciclos e off-road", "Shopping centers", "Clínicas e quadras esportivas",
-    # Operator-approved 10/2026: stadiums, casinos, lounges and services are not a place to
-    # visit (Arena Castelão left Mar on 20/10). Not "Centros de convenção": TA files cultural
-    # centers there (Centro Cultural Oscar Niemeyer) — Google's types decide those.
-    "Arenas e estádios", "Cassinos", "Lounges de aeroporto",
-    "Stand de tiro", "Caça ao tesouro", "Universidades e escolas",
-})
+_NOT_ATRATIVO = frozenset(
+    {
+        "Lojas de departamento",
+        "Serviços de ônibus",
+        "Sistemas de transporte público",
+        "Spas",
+        "Academias de ginástica",
+        "Complexos esportivos",
+        "Surfe e windsurfe",
+        "Stand-up paddle",
+        "Caiaque e canoagem",
+        "Caminhadas",
+        "Cinemas",
+        "Centros de entretenimento e jogos",
+        "Pistas de boliche",
+        "Jogos de fuga",
+        "Baladas",
+        "Bares e clubes",
+        "Cervejarias",
+        "Clubes com piscina e praia",
+        "Trilhas para quadriciclos e off-road",
+        "Shopping centers",
+        "Clínicas e quadras esportivas",
+        # Operator-approved 10/2026: stadiums, casinos, lounges and services are not a place to
+        # visit (Arena Castelão left Mar on 20/10). Not "Centros de convenção": TA files cultural
+        # centers there (Centro Cultural Oscar Niemeyer) — Google's types decide those.
+        "Arenas e estádios",
+        "Cassinos",
+        "Lounges de aeroporto",
+        "Stand de tiro",
+        "Caça ao tesouro",
+        "Universidades e escolas",
+    }
+)
 # Bars and clubs of any kind ("Bares de karaokê", "Clubes de comédia"); "Clubes com piscina
 # e praia" is listed above.
 _NOT_PLACE_PREFIXES = ("Bares ", "Clubes de ")
@@ -202,8 +241,15 @@ _AGENCY_NAME = re.compile(
 )
 _PASSEIO_NAME = re.compile(r"\bpasseios?\b", re.IGNORECASE)
 _ACTIVITY_PREFIXES = _NOT_ATRATIVO_PREFIXES + (
-    "Ônibus turístico", "Mergulho", "Esportes aquáticos", "Canionismo", "Rafting",
-    "Parapente", "Centros turísticos", "Serviços de ônibus", "Ioga e pilates",
+    "Ônibus turístico",
+    "Mergulho",
+    "Esportes aquáticos",
+    "Canionismo",
+    "Rafting",
+    "Parapente",
+    "Centros turísticos",
+    "Serviços de ônibus",
+    "Ioga e pilates",
 )
 
 
@@ -220,9 +266,12 @@ def _is_agency(entity: dict[str, Any], parts: list[str]) -> bool:
     tour_category = any(p.startswith(("Passeios", "Excursões")) for p in parts)
     only_activities = bool(parts) and all(p.startswith(_ACTIVITY_PREFIXES) for p in parts)
     sells_service = any(p.startswith(_NOT_ATRATIVO_PREFIXES) for p in parts)
-    return (only_activities and sells_service) or (activity and (
-        bool(_AGENCY_NAME.search(name)) or (tour_category and bool(_PASSEIO_NAME.search(name)))
-    ))
+    return (only_activities and sells_service) or (
+        activity
+        and (
+            bool(_AGENCY_NAME.search(name)) or (tour_category and bool(_PASSEIO_NAME.search(name)))
+        )
+    )
 
 
 def _is_not_atrativo(entity: dict[str, Any]) -> bool:
@@ -283,7 +332,9 @@ def _merge_recency(after: dict[str, Any], recency: dict[str, Any]) -> None:
             float(after.get("atualidade_value") or 0.0), atualidade_from_recency(newest)
         )
     if recency.get("review_count") is not None:
-        after["review_count"] = max(int(after.get("review_count") or 0), int(recency["review_count"]))
+        after["review_count"] = max(
+            int(after.get("review_count") or 0), int(recency["review_count"])
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -527,7 +578,10 @@ class TripAdvisorAtrativosIngest:
                         # transaction healthy for the poison row and the page's other cards.
                         with nullcontext() if enrich_reviews else self._session.begin_nested():
                             _rio_id = await self._ingest_one(
-                                uf, entity, run_rio=run_rio, enrich_reviews=enrich_reviews,
+                                uf,
+                                entity,
+                                run_rio=run_rio,
+                                enrich_reviews=enrich_reviews,
                                 defer=due,
                             )
                         if _rio_id is not None:
@@ -623,9 +677,7 @@ class TripAdvisorAtrativosIngest:
             except _PAUSE_ERRORS:
                 raise
             except Exception as exc:  # noqa: BLE001 — the TA floor stays; the backfill retries
-                logger.warning(
-                    "places_enrich_failed", rio_id=str(rio.id), error=type(exc).__name__
-                )
+                logger.warning("places_enrich_failed", rio_id=str(rio.id), error=type(exc).__name__)
             self._session.commit()
 
     def _already_synced(
@@ -723,9 +775,7 @@ class TripAdvisorAtrativosIngest:
     # Backfill of a record ALREADY in Rio (contract C2) — the bulk lane's completion step.
     # -----------------------------------------------------------------------
 
-    async def backfill_record(
-        self, rio: RioRecord, *, defer: list[RioRecord] | None = None
-    ) -> str:
+    async def backfill_record(self, rio: RioRecord, *, defer: list[RioRecord] | None = None) -> str:
         """Complete one TA atrativo already in Rio: TA page + review recency, then Places.
 
         Idempotent, keyed on the C1 markers: the TA part runs only while
@@ -753,7 +803,8 @@ class TripAdvisorAtrativosIngest:
             steps.append(await self._backfill_ta(rio))
         normalized = rio.normalized or {}
         ta_uf = normalized.get("ta_uf")
-        if ta_uf and rio.uf and ta_uf != rio.uf:
+        # A steward's município correction beats TA's UF: the record is placed.
+        if ta_uf and rio.uf and ta_uf != rio.uf and not normalized.get(MUNICIPIO_STEWARD_KEY):
             if not normalized.get(TA_BACKFILLED_KEY):
                 return "municipio_pendente"
             return "municipio_nao_confirmado"
@@ -906,9 +957,11 @@ class TripAdvisorAtrativosIngest:
         then serves them in card order. A card's own error is kept for its _ta_fetch, so
         earlier cards still land; a run-level one (_PAUSE_ERRORS) stops the page now."""
         due = [
-            e for e in cards
-            if not ((_source_ref(e) in synced and _source_ref(e) not in backfill)
-                    or _is_not_atrativo(e))
+            e
+            for e in cards
+            if not (
+                (_source_ref(e) in synced and _source_ref(e) not in backfill) or _is_not_atrativo(e)
+            )
         ][:cap]
         keys = [
             (int(lid), _source_ref(e) in backfill or self._ta_config is not None)
@@ -1035,7 +1088,8 @@ class TripAdvisorAtrativosIngest:
         be TA's PARENT geo (often the touristic town next door), so inside the right UF it
         only overrides a município the record has no evidence of its own for: no place_id,
         and no coords — or coords farther than _SAME_UF_KEEP_KM from TA's city seat (a
-        homonym's point). TA's point and contact are a floor under Google's.
+        homonym's point). TA's point and contact are a floor under Google's. A município the
+        steward corrected is never moved: when TA points elsewhere, nothing of its page applies.
         """
         ta_uf = state_name_to_uf(geo.get("state_name") or "")
         if ta_uf is None:
@@ -1044,6 +1098,18 @@ class TripAdvisorAtrativosIngest:
         current = self._ibge(rio.municipio_id)
         current_ok = current is not None and current.uf == ta_uf
         match, distrito = self._resolve_ta_city(geo.get("city_name"), ta_uf)
+        if after.get(MUNICIPIO_STEWARD_KEY) and (
+            ta_uf != rio.uf or (match is not None and match.ibge_code != rio.municipio_id)
+        ):
+            if ta_uf != rio.uf:
+                after["ta_uf"] = None  # a conflicting ta_uf would hold the record (Places, copy)
+            logger.info(
+                "ta_backfill_municipio_steward_kept",
+                rio_id=str(rio.id),
+                ta_uf=ta_uf,
+                ta_municipio_id=match.ibge_code if match else None,
+            )
+            return "ta"
         ta_coords = self._ta_coords(geo, match)
         if current_ok and match is not None and match.ibge_code != current.ibge_code:
             lat, lon = after.get("lat"), after.get("lon")
@@ -1067,8 +1133,12 @@ class TripAdvisorAtrativosIngest:
                 conclusive = not name or (
                     nominatim_ok and places_ok and (not city or bool(self._distritos))
                 )
-                logger.warning("ta_backfill_municipio_unconfirmed", rio_id=str(rio.id), uf=ta_uf,
-                               conclusive=conclusive)
+                logger.warning(
+                    "ta_backfill_municipio_unconfirmed",
+                    rio_id=str(rio.id),
+                    uf=ta_uf,
+                    conclusive=conclusive,
+                )
                 return "municipio_nao_confirmado" if conclusive else "municipio_pendente"
         if match is None:
             match = current
@@ -1151,8 +1221,12 @@ class TripAdvisorAtrativosIngest:
             except _PAUSE_ERRORS:
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.warning("nominatim_geocode_failed", location_id=location_id, uf=uf,
-                               error=type(exc).__name__)
+                logger.warning(
+                    "nominatim_geocode_failed",
+                    location_id=location_id,
+                    uf=uf,
+                    error=type(exc).__name__,
+                )
                 geo = None
                 nominatim_ok = False
             if geo is not None:
@@ -1311,7 +1385,8 @@ class TripAdvisorAtrativosIngest:
                         "source_ref": source_ref,
                         "stage": "geo_enriched",
                         "status": "ok",
-                        "message": name if distrito is None
+                        "message": name
+                        if distrito is None
                         else f"{name} → distrito {distrito.nome}",
                         "entity_type": "attraction",
                         "uf": uf,
@@ -1596,8 +1671,9 @@ class TripAdvisorAtrativosIngest:
         }
 
         # TA's attraction page: its contact floor (Places overwrites it when it has one).
-        payload.update({k: v for k, v in (("address", address), ("phone", phone),
-                                          ("website", website)) if v})
+        payload.update(
+            {k: v for k, v in (("address", address), ("phone", phone), ("website", website)) if v}
+        )
         # Where TA's page / fallback D placed the card: the distrito it named, and the Places id
         # the inline enrichment reuses (routing copies place_id_cache + canonical distrito_*).
         if distrito is not None:

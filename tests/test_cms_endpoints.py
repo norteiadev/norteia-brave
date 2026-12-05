@@ -44,6 +44,7 @@ STEWARD_HEADERS = {"X-Steward-Secret": STEWARD_SECRET}
 def app():
     """FastAPI app instance (module-scoped to avoid reimporting)."""
     from brave.api.main import app as _app  # noqa: PLC0415
+
     return _app
 
 
@@ -87,13 +88,15 @@ def _purge_committed_leftovers(db_engine):
 
     try:
         with db_engine.begin() as conn:
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 DELETE FROM rio_records r
                 WHERE (r.canonical_key LIKE 'atrativo:%' OR r.canonical_key LIKE 'destino:%')
                   AND NOT EXISTS (SELECT 1 FROM mar_records m WHERE m.rio_id = r.id)
                   AND NOT EXISTS (SELECT 1 FROM consent_log c WHERE c.rio_id = r.id)
                   AND NOT EXISTS (SELECT 1 FROM conversation_message cm WHERE cm.rio_id = r.id)
-            """))
+            """)
+            )
     except OperationalError:
         pass
 
@@ -265,9 +268,7 @@ def test_list_destinos_with_bearer(client, db_session: Session):
 
     # Verify our record is present with the expected shape
     ids = [item["id"] for item in body["items"]]
-    assert str(rio.id) in ids, (
-        f"Newly created rio {rio.id} should appear in destinos list"
-    )
+    assert str(rio.id) in ids, f"Newly created rio {rio.id} should appear in destinos list"
 
     item = next(i for i in body["items"] if i["id"] == str(rio.id))
     assert "routing" in item
@@ -445,9 +446,7 @@ def test_list_atrativos_with_bearer(client, db_session: Session):
     assert body["total"] >= 1
 
     ids = [item["id"] for item in body["items"]]
-    assert str(rio.id) in ids, (
-        f"Newly created atrativo {rio.id} should appear in list"
-    )
+    assert str(rio.id) in ids, f"Newly created atrativo {rio.id} should appear in list"
 
     item = next(i for i in body["items"] if i["id"] == str(rio.id))
     assert "sub_state" in item, "atrativo list item must have sub_state key"
@@ -492,9 +491,7 @@ def test_list_atrativos_pii_masked(client, db_session: Session):
     assert "phone_e164" not in response_str, (
         "phone_e164 MUST NOT appear anywhere in atrativo response (T-08-04 / LGPD)"
     )
-    assert "phone_masked" in response_str, (
-        "phone_masked MUST appear in atrativo response (T-08-04)"
-    )
+    assert "phone_masked" in response_str, "phone_masked MUST appear in atrativo response (T-08-04)"
 
 
 @pytest.mark.integration
@@ -516,9 +513,7 @@ def test_get_atrativo_detail_contacts_masked(client, db_session: Session):
     assert "phone_e164" not in contacts, (
         "normalized.contacts MUST NOT have phone_e164 key (T-08-04)"
     )
-    assert "phone_masked" in contacts, (
-        "normalized.contacts MUST have phone_masked key (T-08-04)"
-    )
+    assert "phone_masked" in contacts, "normalized.contacts MUST have phone_masked key (T-08-04)"
     # Raw value must not be present anywhere
     assert phone_raw not in str(body), (
         "Raw E.164 phone number MUST NOT appear in response (T-08-04 / LGPD)"
@@ -573,7 +568,9 @@ def test_get_atrativo_detail_events_and_engineering_fields(client, db_session: S
 
     # Engineering fields the Log tab / drawer header consume.
     for field in ("dlq_reason", "source", "processed_at", "score_version"):
-        assert field in body, f"detail body must include {field!r} for the Log tab; keys={list(body)}"
+        assert field in body, (
+            f"detail body must include {field!r} for the Log tab; keys={list(body)}"
+        )
     # source is derived from the backing NascenteRecord (_make_nascente → 'mtur').
     assert body["source"] == "mtur"
 
@@ -679,9 +676,7 @@ def test_advance_atrativo_success(client, db_session: Session, unlock_editing):
         headers=BEARER_HEADERS,
         json={"expected_state": "discovered", "next_state": "contacts_found"},
     )
-    assert r.status_code == 200, (
-        f"Expected 200 on valid advance, got {r.status_code}: {r.text}"
-    )
+    assert r.status_code == 200, f"Expected 200 on valid advance, got {r.status_code}: {r.text}"
 
     body = r.json()
     assert body.get("sub_state") == "contacts_found", (
@@ -699,9 +694,7 @@ def test_descarte_atrativo(client, db_session: Session):
     assert r.status_code == 200, f"Expected 200, got {r.status_code}: {r.text}"
 
     body = r.json()
-    assert body.get("routing") == "dlq", (
-        f"Expected routing='dlq', got {body.get('routing')!r}"
-    )
+    assert body.get("routing") == "dlq", f"Expected routing='dlq', got {body.get('routing')!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -732,9 +725,7 @@ def test_promote_broker_down_returns_202_pending(client, app, db_session: Sessio
     from brave.api.deps import get_publish_enqueue  # noqa: PLC0415
     from brave.core.models import AuditLog, RioRecord  # noqa: PLC0415
 
-    rio = _make_destino(
-        db_session, uf="PE", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED)
-    )
+    rio = _make_destino(db_session, uf="PE", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED))
     rio_id = rio.id
     db_session.commit()
 
@@ -759,9 +750,7 @@ def test_promote_broker_down_returns_202_pending(client, app, db_session: Sessio
 @pytest.mark.integration
 def test_promote_enqueues_publish(client, db_session: Session, enqueued):
     """A successful promote enqueues brave.publish_mar with the rio id → 202, queued."""
-    rio = _make_destino(
-        db_session, uf="MA", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED)
-    )
+    rio = _make_destino(db_session, uf="MA", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED))
     rio_id = rio.id
     db_session.commit()
 
@@ -769,6 +758,257 @@ def test_promote_enqueues_publish(client, db_session: Session, enqueued):
     assert r.status_code == 202, f"Expected 202, got {r.status_code}: {r.text}"
     assert r.json()["push_queued"] is True
     assert enqueued == [str(rio_id)]
+
+
+# ===========================================================================
+# ATRATIVOS — steward correction of the município (PATCH /edit with municipio_id)
+# ===========================================================================
+
+# Fake UFs: the destinos these tests commit never show up in another test's UF query.
+_UF, _OTHER_UF = "ZX", "ZY"
+
+
+@pytest.fixture
+def municipios(db_session: Session):
+    """Factory of committed IBGE reference rows, removed afterwards (the table is shared)."""
+    from brave.core.models import Municipio  # noqa: PLC0415
+
+    codes: list[str] = []
+
+    def _make(nome: str, uf: str = _UF) -> str:
+        code = uuid.uuid4().hex[:7]
+        db_session.add(Municipio(ibge_code=code, nome=nome, uf=uf, lat=-23.9, lng=-46.4))
+        db_session.commit()
+        codes.append(code)
+        return code
+
+    yield _make
+    db_session.rollback()
+    db_session.query(Municipio).filter(Municipio.ibge_code.in_(codes)).delete()
+    db_session.commit()
+
+
+def _in_wrong_municipio(
+    db_session: Session, old: str, *, routing: str = "dlq", **normalized
+) -> object:
+    """An atrativo the source put in município ``old``, linked to that destino."""
+    rio = _make_atrativo(
+        db_session,
+        uf=_UF,
+        routing=routing,
+        sub_state=None,
+        normalized={
+            "name": "Praia do Itararé",
+            "municipio": "Praia Grande",
+            "municipio_id": old,
+            "parent_rio_id": str(uuid.uuid4()),
+            "parent_source_ref": f"ibge:{_UF}:{old}",
+            "parent_mar_id": str(uuid.uuid4()),
+            **normalized,
+        },
+    )
+    rio.municipio_id = old
+    db_session.commit()
+    return rio
+
+
+def _edit(client, rio, **fields):
+    return client.patch(
+        f"/api/v1/atrativos/{rio.id}/edit", headers=STEWARD_HEADERS, json={"fields": fields}
+    )
+
+
+@pytest.mark.integration
+def test_edit_municipio_moves_the_whole_record_and_marks_it(
+    client, db_session: Session, unlock_editing, municipios
+):
+    from datetime import datetime  # noqa: PLC0415
+
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from brave.core.models import AuditLog, RioRecord  # noqa: PLC0415
+
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(
+        db_session,
+        old,
+        distrito_name="Solemar",
+        distrito_municipio_ibge=old,
+    )
+
+    # Names and linkage the client sends are ignored: the server derives them from the code.
+    r = _edit(client, rio, municipio_id=new, municipio="Errado", parent_source_ref="x")
+
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    destino = db_session.scalar(
+        select(RioRecord).where(RioRecord.canonical_key == f"ibge:{_UF}:{new}")
+    )
+    assert destino is not None and destino.entity_type == "destination"
+    n = rio.normalized
+    assert rio.municipio_id == n["municipio_id"] == new
+    assert n["municipio"] == "São Vicente"
+    assert (n["parent_rio_id"], n["parent_source_ref"]) == (str(destino.id), f"ibge:{_UF}:{new}")
+    assert n["parent_mar_id"] is None  # the new destino is not in Mar yet
+    assert n["distrito_name"] is None and n["distrito_municipio_ibge"] is None
+    assert n["municipio_steward"]["municipio_id"] == new
+    assert datetime.fromisoformat(n["municipio_steward"]["at"]).utcoffset().total_seconds() == 0
+    audit = db_session.scalar(
+        select(AuditLog).where(AuditLog.action == "cms_edited", AuditLog.record_id == rio.id)
+    )
+    assert audit.before_state["municipio_id"] == old
+    assert audit.before_state["distrito_name"] == "Solemar"  # provenance of what was dropped
+    assert audit.after_state["municipio_id"] == new
+
+
+@pytest.mark.integration
+def test_edit_municipio_clears_a_conflicting_ta_uf_and_audits_it(
+    client, db_session: Session, unlock_editing, municipios
+):
+    """TA's other-UF verdict would keep the corrected record out of Places and the copywriter."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from brave.core.models import AuditLog  # noqa: PLC0415
+
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, ta_uf=_OTHER_UF)
+
+    assert _edit(client, rio, municipio_id=new).status_code == 200
+
+    db_session.expire_all()
+    assert "ta_uf" in rio.normalized and rio.normalized["ta_uf"] is None
+    audit = db_session.scalar(
+        select(AuditLog).where(AuditLog.action == "cms_edited", AuditLog.record_id == rio.id)
+    )
+    assert audit.before_state["ta_uf"] == _OTHER_UF
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", ["unknown", "other_uf", "null"])
+def test_edit_municipio_invalid_is_422_and_nothing_changes(
+    client, db_session: Session, unlock_editing, municipios, enqueued, case
+):
+    old = municipios("Praia Grande")
+    code = {
+        "unknown": "0000000",
+        "other_uf": municipios("Paraty", uf=_OTHER_UF),
+        "null": None,
+    }[case]
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+    before = dict(rio.normalized)
+
+    r = _edit(client, rio, municipio_id=code, name="Outro nome")
+
+    assert r.status_code == 422, r.text
+    db_session.expire_all()
+    assert rio.municipio_id == old
+    assert rio.normalized == before
+    assert enqueued == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fields", [{"name": "Praia do Itararé (SV)"}, {"municipio_id": None}])
+def test_edit_of_a_record_in_mar_enqueues_the_publish(
+    client, db_session: Session, unlock_editing, municipios, enqueued, fields
+):
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+    if "municipio_id" in fields:
+        fields = {"municipio_id": new}
+
+    r = _edit(client, rio, **fields)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["push_queued"] is True
+    assert enqueued == [str(rio.id)]
+    db_session.expire_all()
+    assert rio.processed_at is not None  # pending too: the outbox resends if the worker misses it
+
+
+@pytest.mark.integration
+def test_edit_out_of_mar_does_not_enqueue(client, db_session: Session, unlock_editing, enqueued):
+    rio = _make_atrativo(db_session, uf=_UF, routing="dlq")
+    db_session.commit()
+
+    r = _edit(client, rio, name="Outro nome")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["push_queued"] is False
+    assert enqueued == []
+
+
+@pytest.mark.integration
+def test_edit_in_mar_survives_a_broker_outage(
+    client, app, db_session: Session, unlock_editing, municipios
+):
+    from brave.api.deps import get_publish_enqueue  # noqa: PLC0415
+
+    def _broker_down(_rid: str) -> None:
+        raise RuntimeError("broker unreachable (simulated)")
+
+    app.dependency_overrides[get_publish_enqueue] = lambda: _broker_down
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+
+    r = _edit(client, rio, municipio_id=new)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["push_queued"] is False
+    db_session.expire_all()
+    assert rio.municipio_id == new  # committed before the enqueue
+
+
+@pytest.mark.integration
+def test_edit_municipio_reaches_the_api_payload_without_the_mark(
+    client, db_session: Session, unlock_editing, municipios
+):
+    from brave.core.mar.service import build_push_payload, upsert_mar_snapshot  # noqa: PLC0415
+
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+
+    assert _edit(client, rio, municipio_id=new).status_code == 200
+
+    db_session.expire_all()
+    mar = upsert_mar_snapshot(db_session, rio)
+    payload = build_push_payload(mar, rio)
+    assert payload["municipio_ibge"] == new
+    assert payload["destino"]["source_ref"] == f"ibge:{_UF}:{new}"
+    assert payload["destino"]["tourist_name"] == "São Vicente"
+    assert "municipio_steward" not in mar.canonical
+    assert "municipio_steward" not in str(payload)
+
+
+@pytest.mark.integration
+def test_edit_municipio_of_a_destino_is_422_and_nothing_changes(
+    client, db_session: Session, unlock_editing, municipios, enqueued
+):
+    """A destino's município is its identity: correcting it here would parent it to itself."""
+    new = municipios("São Vicente")
+    rio = _make_destino(db_session, uf=_UF, routing="mar", normalized={"name": "Destino"})
+    db_session.commit()
+
+    r = _edit(client, rio, municipio_id=new)
+
+    assert r.status_code == 422, r.text
+    db_session.expire_all()
+    assert rio.municipio_id is None and rio.normalized == {"name": "Destino"}
+    assert enqueued == []
+
+
+@pytest.mark.integration
+def test_edit_without_municipio_only_merges_fields(client, db_session: Session, unlock_editing):
+    rio = _make_atrativo(
+        db_session, uf=_UF, routing="dlq", normalized={"name": "Antes", "municipio_id": "x"}
+    )
+    db_session.commit()
+
+    r = _edit(client, rio, name="Depois", phone_e164="+5513999999999", municipio_steward={"a": 1})
+
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    assert rio.normalized == {"name": "Depois", "municipio_id": "x"}
+    assert rio.municipio_id is None and rio.processed_at is None
 
 
 # ===========================================================================
@@ -865,9 +1105,7 @@ def test_list_nascente_unrouted_excludes_rio_twin(client, db_session: Session):
     unrouted = _make_nascente(db_session, uf="SE", entity_type="destination")
     db_session.commit()
 
-    r = client.get(
-        "/api/v1/nascente?uf=SE&unrouted=true&limit=500", headers=BEARER_HEADERS
-    )
+    r = client.get("/api/v1/nascente?uf=SE&unrouted=true&limit=500", headers=BEARER_HEADERS)
     assert r.status_code == 200, r.text
     ids = [i["id"] for i in r.json()["items"]]
     assert str(unrouted.id) in ids

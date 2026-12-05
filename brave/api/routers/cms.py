@@ -18,6 +18,7 @@ Security (T-08-01..05):
 
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import structlog
@@ -35,20 +36,24 @@ from brave.api.deps import (
     require_steward_or_bearer,
 )
 from brave.api.routers.workers import _scrub_event_data, _scrub_event_text
+from brave.config.runtime import load_effective_config
 from brave.core.mar.publication import promote
 from brave.core.models import (
     AuditLog,
     MarRecord,
+    Municipio,
     NascenteRecord,
     RecordEvent,
     RioRecord,
     mask_phone,
 )
+from brave.core.rio.routing import DISTRITO_KEYS, MUNICIPIO_STEWARD_KEY
 from brave.domains.places.signal_agent import (
     TEMPORARILY_CLOSED,
     TEMPORARILY_CLOSED_REASON,
 )
 from brave.observability.audit import write_audit
+from brave.shared.destino import ensure_destino
 
 logger = structlog.get_logger(__name__)
 
@@ -250,6 +255,42 @@ def _record_events_for(db: Session, canonical_key: str | None) -> list[dict]:
     ]
 
 
+def _municipio_correction(db: Session, rio: RioRecord, code: str) -> dict[str, Any]:
+    """The normalized keys a steward's município correction rewrites, all derived from ``code``.
+
+    422 (nothing written) when ``code`` is not an IBGE município of the record's UF. Ensures
+    the new parent destino. The mark keeps every source from moving the record back. Only an
+    atrativo has a parent: a destino would be made its own parent (422).
+    """
+    if rio.entity_type != "attraction":
+        raise HTTPException(
+            status_code=422, detail="municipio_id só pode ser corrigido em um atrativo"
+        )
+    municipio = db.get(Municipio, code)
+    if municipio is None or municipio.uf != rio.uf:
+        raise HTTPException(
+            status_code=422, detail=f"municipio_id {code!r} não é um município de {rio.uf}"
+        )
+    parent_rio_id, parent_source_ref, parent_mar_id = ensure_destino(
+        db,
+        load_effective_config(db).score,
+        ibge_code=municipio.ibge_code,
+        nome=municipio.nome,
+        uf=municipio.uf,
+    )
+    return {
+        "municipio": municipio.nome,
+        "municipio_id": municipio.ibge_code,
+        "parent_rio_id": str(parent_rio_id),
+        "parent_source_ref": parent_source_ref,
+        "parent_mar_id": str(parent_mar_id) if parent_mar_id else None,
+        MUNICIPIO_STEWARD_KEY: {
+            "municipio_id": municipio.ibge_code,
+            "at": datetime.now(UTC).isoformat(),
+        },
+    }
+
+
 # ===========================================================================
 # DESTINOS SECTION — 6 endpoints (D-03)
 # ===========================================================================
@@ -313,9 +354,8 @@ def list_destinos(
                 if rio.canonical_key and ":" in rio.canonical_key
                 else None
             ),
-            "name": (rio.normalized or {}).get("name") or (
-                (mar.canonical or {}).get("name") if mar else None
-            ),
+            "name": (rio.normalized or {}).get("name")
+            or ((mar.canonical or {}).get("name") if mar else None),
             # Público-geo município (nome) resolved at ingest — NOT PII.
             "municipio": (rio.normalized or {}).get("municipio"),
             "municipio_id": (rio.normalized or {}).get("municipio_id"),
@@ -343,20 +383,14 @@ def get_destino_detail(
     """
     rio = db.get(RioRecord, rio_id)
     if rio is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found")
 
     nascente = db.get(NascenteRecord, rio.nascente_id) if rio.nascente_id else None
-    mar = db.scalar(
-        select(MarRecord).where(MarRecord.rio_id == rio.id)
-    )
+    mar = db.scalar(select(MarRecord).where(MarRecord.rio_id == rio.id))
 
     audit_rows = list(
         db.scalars(
-            select(AuditLog)
-            .where(AuditLog.record_id == rio.id)
-            .order_by(AuditLog.created_at.asc())
+            select(AuditLog).where(AuditLog.record_id == rio.id).order_by(AuditLog.created_at.asc())
         ).all()
     )
 
@@ -365,12 +399,15 @@ def get_destino_detail(
     if mar:
         mar_id_str = str(mar.id)
         # Count total atrativos referencing this Mar parent
-        total_child = db.scalar(
-            select(func.count(RioRecord.id)).where(
-                RioRecord.entity_type == "attraction",
-                RioRecord.normalized["parent_mar_id"].as_string() == mar_id_str,
+        total_child = (
+            db.scalar(
+                select(func.count(RioRecord.id)).where(
+                    RioRecord.entity_type == "attraction",
+                    RioRecord.normalized["parent_mar_id"].as_string() == mar_id_str,
+                )
             )
-        ) or 0
+            or 0
+        )
 
         # Distribution by sub_state
         sub_state_rows = db.execute(
@@ -382,9 +419,7 @@ def get_destino_detail(
             .group_by(RioRecord.sub_state)
         ).all()
 
-        by_sub_state = {
-            (ss or "none"): count for ss, count in sub_state_rows
-        }
+        by_sub_state = {(ss or "none"): count for ss, count in sub_state_rows}
         child_atrativos = {"total": total_child, "by_sub_state": by_sub_state}
 
     return {
@@ -543,8 +578,12 @@ def transition_destino(
         # The publication module audits (transition_mar / promote_held), commits and
         # enqueues the publish — do not fall through to the generic transition audit.
         p = promote(
-            db, rio, actor="steward", enqueue=enqueue,
-            action="transition_mar", held_action="promote_held",
+            db,
+            rio,
+            actor="steward",
+            enqueue=enqueue,
+            action="transition_mar",
+            held_action="promote_held",
         )
         if p.routing != "mar":
             # D1: the reliability/liveness gate held the record in the Rio — 409 with
@@ -720,9 +759,7 @@ def list_atrativos(
     if parent_mar_id:
         # JSON subscript — emits normalized->>'parent_mar_id' in PG
         # NOT @> JSONB operator (Pitfall 2 — works for both JSON and JSONB columns)
-        stmt = stmt.where(
-            RioRecord.normalized["parent_mar_id"].as_string() == str(parent_mar_id)
-        )
+        stmt = stmt.where(RioRecord.normalized["parent_mar_id"].as_string() == str(parent_mar_id))
     if routing:
         stmt = stmt.where(RioRecord.routing == routing)
 
@@ -791,17 +828,13 @@ def get_atrativo_detail(
     """
     rio = db.get(RioRecord, rio_id)
     if rio is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found")
 
     nascente = db.get(NascenteRecord, rio.nascente_id) if rio.nascente_id else None
 
     audit_rows = list(
         db.scalars(
-            select(AuditLog)
-            .where(AuditLog.record_id == rio.id)
-            .order_by(AuditLog.created_at.asc())
+            select(AuditLog).where(AuditLog.record_id == rio.id).order_by(AuditLog.created_at.asc())
         ).all()
     )
 
@@ -942,28 +975,55 @@ def edit_atrativo(
     rio_id: uuid.UUID,
     body: EditBody,
     db: Session = Depends(get_db),
+    enqueue: Callable[[str], Any] = Depends(get_publish_enqueue),
 ) -> dict:
     """Steward edits canonical fields on an atrativo normalized payload (D-04, T-08-05).
 
     Merges body.fields into rio.normalized, EXCLUDING phone_e164 (T-08-05:
     never allow overwriting PII via the edit endpoint).
 
+    ``municipio_id`` is a correction of the município: it moves the whole record
+    (see _municipio_correction; 422 for an unknown code or another UF).
+
+    A record in Mar is marked pending and its publish enqueued, so norteia-api follows.
+
     Uses flag_modified to ensure SQLAlchemy detects the JSON mutation (Pitfall 3).
 
-    Returns 200 OK.
+    Returns 200 OK with push_queued.
     """
     rio = db.get(RioRecord, rio_id)
     if rio is None:
         raise HTTPException(status_code=404, detail="RioRecord not found")
 
-    before_state = {"normalized_keys": list((rio.normalized or {}).keys())}
+    before_state: dict[str, Any] = {"normalized_keys": list((rio.normalized or {}).keys())}
 
-    # T-08-05: exclude phone_e164 from body.fields — never allow PII overwrite via edit
-    sanitized_fields = {k: v for k, v in body.fields.items() if k != "phone_e164"}
+    # T-08-05: exclude phone_e164 from body.fields — never allow PII overwrite via edit.
+    # The steward mark is server-owned.
+    sanitized_fields = {
+        k: v for k, v in body.fields.items() if k not in ("phone_e164", MUNICIPIO_STEWARD_KEY)
+    }
 
     # Pitfall 3: reassign + flag_modified; never mutate in-place
     normalized = dict(rio.normalized or {})
+    correction: dict[str, Any] = {}
+    if "municipio_id" in sanitized_fields:
+        correction = _municipio_correction(db, rio, str(sanitized_fields["municipio_id"]))
+        code = correction["municipio_id"]
+        replaced = {k: normalized.get(k) for k in correction if k != MUNICIPIO_STEWARD_KEY}
+        if rio.municipio_id != code and normalized.get("distrito_municipio_ibge") != code:
+            stale = [
+                k for k in DISTRITO_KEYS if normalized.get(k) is not None and k not in body.fields
+            ]
+            replaced.update({k: normalized[k] for k in stale})
+            normalized.update(dict.fromkeys(stale))
+        if normalized.get("ta_uf") not in (None, rio.uf):
+            # TA's other-UF verdict holds a record out of Places/copy: the steward placed it.
+            replaced["ta_uf"] = normalized["ta_uf"]
+            normalized["ta_uf"] = None
+        before_state.update(replaced, municipio_id=rio.municipio_id)
+        rio.municipio_id = code
     normalized.update(sanitized_fields)
+    normalized.update(correction)
     rio.normalized = normalized
     flag_modified(rio, "normalized")
 
@@ -973,8 +1033,19 @@ def edit_atrativo(
         entity_type=rio.entity_type,
         record_id=rio.id,
         before_state=before_state,
-        after_state={"edited_keys": list(sanitized_fields.keys())},
+        after_state={"edited_keys": list(sanitized_fields.keys()), **correction},
         actor="steward",
     )
+    in_mar = rio.routing == "mar"
+    if in_mar:
+        rio.processed_at = datetime.now(UTC)  # sync._needs_sync: pending if the enqueue is lost
     db.commit()
-    return {"status": "ok"}
+
+    push_queued = False
+    if in_mar:
+        try:
+            enqueue(str(rio_id))
+            push_queued = True
+        except Exception as exc:  # noqa: BLE001 — broker down: the outbox recovers it
+            logger.error("publish_enqueue_failed", rio_id=str(rio_id), error=str(exc))
+    return {"status": "ok", "push_queued": push_queued}

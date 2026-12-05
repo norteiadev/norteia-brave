@@ -112,8 +112,12 @@ async def test_pending_record_resolved_later_clears_our_verdict() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
-    [CostGuardError("cap"), ProviderBalanceError("google_places"), SoftTimeLimitExceeded(),
-     SessionExpiredError("x")],
+    [
+        CostGuardError("cap"),
+        ProviderBalanceError("google_places"),
+        SoftTimeLimitExceeded(),
+        SessionExpiredError("x"),
+    ],
     ids=lambda e: type(e).__name__,
 )
 async def test_run_level_errors_escape_the_places_locate_fallback(error) -> None:
@@ -127,7 +131,8 @@ async def test_run_level_errors_escape_the_places_locate_fallback(error) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "error", [SessionExpiredError("x"), SoftTimeLimitExceeded(), CostGuardError("x")],
+    "error",
+    [SessionExpiredError("x"), SoftTimeLimitExceeded(), CostGuardError("x")],
     ids=lambda e: type(e).__name__,
 )
 async def test_run_level_errors_escape_the_nominatim_fallback(error) -> None:
@@ -149,9 +154,7 @@ async def test_run_level_errors_escape_the_nominatim_fallback(error) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "geo", [None, _geo("X", "Atlantis")], ids=["no-geo", "unknown-state"]
-)
+@pytest.mark.parametrize("geo", [None, _geo("X", "Atlantis")], ids=["no-geo", "unknown-state"])
 async def test_bulk_record_gets_its_parent_even_without_usable_ta_geo(geo) -> None:
     client = FakeTripAdvisorClient(fixture_address={555: geo} if geo else {})
     ingest = _ingest(client)
@@ -184,10 +187,13 @@ async def test_unconfirmed_record_is_never_linked_to_the_wrong_parent() -> None:
 @pytest.mark.asyncio
 async def test_same_uf_city_does_not_move_a_record_with_a_place_id() -> None:
     # Enriched per-UF record in Uberlândia/MG; TA groups it under another MG town.
-    client = FakeTripAdvisorClient(fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")})
+    client = FakeTripAdvisorClient(
+        fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")}
+    )
     ingest = _ingest(client)
-    rio = _bulk_rio(google_enriched=True, place_id_cache="ChIJ-good",
-                    municipio_id="3170107", parent_rio_id="p")
+    rio = _bulk_rio(
+        google_enriched=True, place_id_cache="ChIJ-good", municipio_id="3170107", parent_rio_id="p"
+    )
     # Pretend the stored município is another MG seat far from TA's city: no coords.
     from brave.domains.tripadvisor.ibge import IbgeMunicipio
 
@@ -209,7 +215,9 @@ async def test_same_uf_city_does_not_move_a_record_whose_coords_sit_near_it() ->
 
     # Coords ~20 km from Uberlândia's seat, stored in a neighbour whose seat is nearer.
     neighbour = IbgeMunicipio("3100001", "Vizinha", "MG", -18.95, -48.10)
-    client = FakeTripAdvisorClient(fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")})
+    client = FakeTripAdvisorClient(
+        fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")}
+    )
     ingest = _ingest(client)
     ingest._ibge_records = [*ingest._ibge_records, neighbour]
     rio = _bulk_rio(municipio_id="3100001", lat=-18.96, lon=-48.12, parent_rio_id="p")
@@ -226,7 +234,9 @@ async def test_same_uf_city_moves_a_record_whose_coords_are_a_far_homonym() -> N
     from brave.domains.tripadvisor.ibge import IbgeMunicipio
 
     far = IbgeMunicipio("3100002", "Longe", "MG", -15.0, -42.0)  # ~700 km away
-    client = FakeTripAdvisorClient(fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")})
+    client = FakeTripAdvisorClient(
+        fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")}
+    )
     ingest = _ingest(client)
     ingest._ibge_records = [*ingest._ibge_records, far]
     rio = _bulk_rio(municipio_id="3100002", lat=-15.01, lon=-42.01)
@@ -247,15 +257,24 @@ async def test_same_uf_city_moves_a_record_whose_coords_are_a_far_homonym() -> N
 @pytest.mark.asyncio
 async def test_move_drops_stale_google_fields_and_description() -> None:
     client = FakeTripAdvisorClient(
-        fixture_address={555: _geo("Chapada dos Guimaraes", "State of Mato Grosso")}, recent_review=None
+        fixture_address={555: _geo("Chapada dos Guimaraes", "State of Mato Grosso")},
+        recent_review=None,
     )
     ingest = _ingest(client)
     rio = _bulk_rio(
-        google_enriched=True, place_id_cache="ChIJ-homonym", weekday_text=["seg: 8-18"],
-        phone="+55 34 0000", website="http://x", address="Rua X, Uberlândia", price_level="1",
-        signal={"business_status": "OPERATIONAL"}, google_fetched_at="2026-01-01",
-        most_recent_review_at="2026-10-01T00:00:00+00:00", atualidade_value=100.0,
-        descricao_editorial="Texto ancorado em Uberlândia.", descricao_rascunho="r",
+        google_enriched=True,
+        place_id_cache="ChIJ-homonym",
+        weekday_text=["seg: 8-18"],
+        phone="+55 34 0000",
+        website="http://x",
+        address="Rua X, Uberlândia",
+        price_level="1",
+        signal={"business_status": "OPERATIONAL"},
+        google_fetched_at="2026-01-01",
+        most_recent_review_at="2026-10-01T00:00:00+00:00",
+        atualidade_value=100.0,
+        descricao_editorial="Texto ancorado em Uberlândia.",
+        descricao_rascunho="r",
         descricao_attempts=2,
     )
 
@@ -264,9 +283,19 @@ async def test_move_drops_stale_google_fields_and_description() -> None:
 
     n = rio.normalized
     assert rio.uf == "MT"
-    for key in ("place_id_cache", "weekday_text", "phone", "website", "address", "price_level",
-                "signal", "google_fetched_at", "most_recent_review_at",
-                "descricao_editorial", "descricao_rascunho"):
+    for key in (
+        "place_id_cache",
+        "weekday_text",
+        "phone",
+        "website",
+        "address",
+        "price_level",
+        "signal",
+        "google_fetched_at",
+        "most_recent_review_at",
+        "descricao_editorial",
+        "descricao_rascunho",
+    ):
         assert n[key] is None, key
     assert n["atualidade_value"] == 0.0 and n["descricao_attempts"] == 0
     assert n["google_enriched"] is False
@@ -277,16 +306,28 @@ async def test_move_recounts_completude_and_drops_the_old_description_verdict() 
     """The description had raised completude to 90 and the homonym's coords counted too:
     both are gone after the move, so the score must not keep counting them."""
     client = FakeTripAdvisorClient(
-        fixture_address={555: _geo("Chapada dos Guimaraes", "State of Mato Grosso")}, recent_review=None
+        fixture_address={555: _geo("Chapada dos Guimaraes", "State of Mato Grosso")},
+        recent_review=None,
     )
     session = MagicMock()
-    session.get.return_value = MagicMock(payload={
-        "name": "Cachoeira Véu de Noiva", "locationId": "555", "lat": -18.92, "lng": -48.28,
-        "rating": 4.5, "review_count": 100, "category": "Cachoeiras",
-    })
+    session.get.return_value = MagicMock(
+        payload={
+            "name": "Cachoeira Véu de Noiva",
+            "locationId": "555",
+            "lat": -18.92,
+            "lng": -48.28,
+            "rating": 4.5,
+            "review_count": 100,
+            "category": "Cachoeiras",
+        }
+    )
     ingest = _ingest(client, session=session)
-    rio = _bulk_rio(completude_value=90.0, descricao_editorial="Texto.", descricao_gate="ok",
-                    descricao_groundedness=0.9)
+    rio = _bulk_rio(
+        completude_value=90.0,
+        descricao_editorial="Texto.",
+        descricao_gate="ok",
+        descricao_groundedness=0.9,
+    )
 
     with _ensure(ingest):
         await ingest.backfill_record(rio)
@@ -303,23 +344,35 @@ async def test_move_recounts_completude_and_drops_the_old_description_verdict() 
 # ---------------------------------------------------------------------------
 
 _CHAPADA_PAGE = {
-    "city_name": "Chapada dos Guimarães", "state_name": "Mato Grosso",
-    "lat": -15.43, "lng": -55.83, "address": "MT-251, Chapada dos Guimarães, 78195-000",
-    "phone": "+55 65 3301 1133", "website": "https://www.icmbio.gov.br",
+    "city_name": "Chapada dos Guimarães",
+    "state_name": "Mato Grosso",
+    "lat": -15.43,
+    "lng": -55.83,
+    "address": "MT-251, Chapada dos Guimarães, 78195-000",
+    "phone": "+55 65 3301 1133",
+    "website": "https://www.icmbio.gov.br",
 }
 
 
 @pytest.mark.asyncio
 async def test_backfill_move_takes_the_ta_page_point_and_contact_floor() -> None:
     session = MagicMock()
-    session.get.return_value = MagicMock(payload={
-        "name": "Cachoeira Véu de Noiva", "locationId": "555", "rating": 4.5,
-        "review_count": 100, "category": "Cachoeiras",
-    })
-    ingest = _ingest(FakeTripAdvisorClient(fixture_address={555: _CHAPADA_PAGE}),
-                     session=session)
-    rio = _bulk_rio(google_enriched=True, place_id_cache="ChIJ-homonym", phone="+55 34 0000",
-                    address="Rua X, Uberlândia")
+    session.get.return_value = MagicMock(
+        payload={
+            "name": "Cachoeira Véu de Noiva",
+            "locationId": "555",
+            "rating": 4.5,
+            "review_count": 100,
+            "category": "Cachoeiras",
+        }
+    )
+    ingest = _ingest(FakeTripAdvisorClient(fixture_address={555: _CHAPADA_PAGE}), session=session)
+    rio = _bulk_rio(
+        google_enriched=True,
+        place_id_cache="ChIJ-homonym",
+        phone="+55 34 0000",
+        address="Rua X, Uberlândia",
+    )
 
     with _ensure(ingest):
         await ingest.backfill_record(rio)
@@ -337,8 +390,11 @@ async def test_backfill_move_takes_the_ta_page_point_and_contact_floor() -> None
 @pytest.mark.asyncio
 async def test_backfill_move_prefers_the_ta_point_over_nominatim() -> None:
     page = {"city_name": "Lugar Nenhum", "state_name": "Mato Grosso", "lat": -16.3, "lng": -56.6}
-    geocoder = FakeGeocoderClient(fixture_results={"555": {
-        "lat": -16.26, "lon": -56.62, "osm_id": 1, "municipio_name": "Poconé"}})
+    geocoder = FakeGeocoderClient(
+        fixture_results={
+            "555": {"lat": -16.26, "lon": -56.62, "osm_id": 1, "municipio_name": "Poconé"}
+        }
+    )
     ingest = _ingest(FakeTripAdvisorClient(fixture_address={555: page}), geocoder=geocoder)
     rio = _bulk_rio()
 
@@ -365,8 +421,14 @@ async def test_backfill_kept_record_without_place_id_gets_the_ta_point() -> None
 
 @pytest.mark.asyncio
 async def test_backfill_floor_never_overwrites_google_fields() -> None:
-    page = {"city_name": "Uberlandia", "state_name": "Minas Gerais", "lat": -18.95, "lng": -48.3,
-            "address": "Rua TA, 1", "phone": "+55 34 2222"}
+    page = {
+        "city_name": "Uberlandia",
+        "state_name": "Minas Gerais",
+        "lat": -18.95,
+        "lng": -48.3,
+        "address": "Rua TA, 1",
+        "phone": "+55 34 2222",
+    }
     ingest = _ingest(FakeTripAdvisorClient(fixture_address={555: page}))
     rio = _bulk_rio(parent_rio_id="p", place_id_cache="ChIJ-good", phone="+55 34 1111")
 
@@ -414,11 +476,19 @@ async def test_backfill_off_coords_are_not_written() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["closed_temporarily", "descricao_nao_fundamentada"])
 async def test_backfill_rescore_keeps_a_deliberate_dlq_reason(reason) -> None:
-    client = FakeTripAdvisorClient(fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")})
+    client = FakeTripAdvisorClient(
+        fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")}
+    )
     ingest = _ingest(client)
-    rio = _bulk_rio(google_enriched=True, parent_rio_id="p", origem_value=100.0,
-                    completude_value=100.0, corroboracao_value=100.0, atualidade_value=100.0,
-                    validacao_humana_value=100.0)  # would score into Mar
+    rio = _bulk_rio(
+        google_enriched=True,
+        parent_rio_id="p",
+        origem_value=100.0,
+        completude_value=100.0,
+        corroboracao_value=100.0,
+        atualidade_value=100.0,
+        validacao_humana_value=100.0,
+    )  # would score into Mar
     rio.dlq_reason = reason
 
     await ingest.backfill_record(rio)
@@ -460,7 +530,9 @@ async def test_unplaced_hold_never_resurrects_a_descarte() -> None:
 @pytest.mark.asyncio
 async def test_places_step_runs_in_a_savepoint() -> None:
     session = MagicMock()
-    client = FakeTripAdvisorClient(fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")})
+    client = FakeTripAdvisorClient(
+        fixture_address={555: _geo("Uberlandia", "State of Minas Gerais")}
+    )
     ingest = _ingest(client, session=session, places_agent=_Agent(run_error=CostGuardError("cap")))
     rio = _bulk_rio(parent_rio_id="p")
 
@@ -480,8 +552,9 @@ async def test_places_step_runs_in_a_savepoint() -> None:
 
 @pytest.mark.asyncio
 async def test_bulk_unmatched_card_is_placed_by_ta_geo() -> None:
-    client = FakeTripAdvisorClient(fixture_geo={9: _geo("Chapada dos Guimaraes",
-                                                        "State of Mato Grosso")})
+    client = FakeTripAdvisorClient(
+        fixture_geo={9: _geo("Chapada dos Guimaraes", "State of Mato Grosso")}
+    )
     geo = FakeGeocoderClient(fixture_national_results={})  # national geocode: nothing
     with (
         patch(f"{_MOD}.store_raw") as store,
@@ -489,8 +562,7 @@ async def test_bulk_unmatched_card_is_placed_by_ta_geo() -> None:
     ):
         ingest = _ingest(client, geocoder=geo)
         with _ensure(ingest):
-            assert await ingest._ingest_one_bulk(_card(9, name="Passeio de Barco"),
-                                                 run_rio=False)
+            assert await ingest._ingest_one_bulk(_card(9, name="Passeio de Barco"), run_rio=False)
 
     assert not poison.called
     assert client.geo_calls == [9]
@@ -503,8 +575,9 @@ async def test_bulk_unmatched_card_is_placed_by_nominatim_inside_ta_uf() -> None
     client = FakeTripAdvisorClient(fixture_geo={9: _geo(None, "State of Mato Grosso")})
     geo = FakeGeocoderClient(
         fixture_national_results={},
-        fixture_results={"9": {"lat": -16.26, "lon": -56.62, "osm_id": 1,
-                               "municipio_name": "Poconé"}},
+        fixture_results={
+            "9": {"lat": -16.26, "lon": -56.62, "osm_id": 1, "municipio_name": "Poconé"}
+        },
     )
     with patch(f"{_MOD}.store_raw") as store:
         ingest = _ingest(client, geocoder=geo)
@@ -518,7 +591,8 @@ async def test_bulk_unmatched_card_is_placed_by_nominatim_inside_ta_uf() -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "geocoder", [FakeGeocoderClient(fixture_national_results={}), None],
+    "geocoder",
+    [FakeGeocoderClient(fixture_national_results={}), None],
     ids=["nominatim-answered", "no-geocoder"],
 )
 async def test_bulk_card_the_whole_chain_missed_is_stamped_for_bulk_skip(geocoder):
@@ -564,3 +638,76 @@ async def test_bulk_skips_cards_its_chain_already_missed() -> None:
     stmt = session.scalars.call_args_list[1].args[0]
     sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     assert "bulk_resolver_version" in sql
+
+
+# ---------------------------------------------------------------------------
+# A steward's município correction is never moved back by TA's page
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "city"),
+    [("State of Minas Gerais", "Uberlandia"), ("State of Mato Grosso", "Pocone")],
+    ids=["same-uf", "other-uf"],
+)
+async def test_steward_municipio_survives_ta_pointing_to_another_city(state, city) -> None:
+    from structlog.testing import capture_logs
+
+    from brave.domains.tripadvisor.ibge import IbgeMunicipio
+
+    # The steward's town: far from TA's city, no coords and no place_id — TA would move it.
+    chosen = IbgeMunicipio("3100000", "Outra", "MG", -21.0, -44.0)
+    page = {
+        **_geo(city, state),
+        "lat": -16.2,
+        "lng": -56.6,
+        "address": "Rua do TA",
+        "phone": "+55 65 1111",
+        "website": "http://ta",
+    }
+    ingest = _ingest(FakeTripAdvisorClient(fixture_address={555: page}))
+    ingest._ibge_records = [*ingest._ibge_records, chosen]
+    kept = {
+        "municipio": "Outra",
+        "municipio_id": "3100000",
+        "lat": None,
+        "lon": None,
+        "google_enriched": True,
+        "google_place_id": "ChIJ-x",
+        "weekday_text": ["seg: 8-18"],
+        "descricao_editorial": "Texto.",
+        "parent_rio_id": "p",
+        "parent_source_ref": "ibge:MG:3100000",
+        "municipio_steward": {"municipio_id": "3100000", "at": "2026-12-05T00:00:00+00:00"},
+    }
+    rio = _bulk_rio(**kept)
+    rio.municipio_id = "3100000"
+
+    with capture_logs() as logs, _ensure(ingest) as ensure:
+        status = await ingest.backfill_record(rio)
+
+    assert status == "ta"
+    assert (rio.uf, rio.municipio_id) == ("MG", "3100000")
+    assert {k: rio.normalized.get(k) for k in kept} == kept
+    assert not any(rio.normalized.get(k) for k in ("address", "phone", "website"))
+    assert rio.normalized["ta_backfilled_at"]
+    assert rio.dlq_reason != "municipio_nao_confirmado" and not ensure.called
+    assert "ta_backfill_municipio_steward_kept" in [e["event"] for e in logs]
+
+
+@pytest.mark.asyncio
+async def test_steward_municipio_is_not_held_by_a_stale_ta_uf() -> None:
+    # Backfilled earlier with TA's other-UF verdict; the steward then confirmed MG.
+    agent = _Agent()
+    ingest = _ingest(FakeTripAdvisorClient(), places_agent=agent)
+    rio = _bulk_rio(
+        ta_uf="MT",
+        ta_backfilled_at="2026-12-01T00:00:00+00:00",
+        municipio_steward={"municipio_id": "3170107", "at": "2026-12-05T00:00:00+00:00"},
+    )
+
+    status = await ingest.backfill_record(rio)
+
+    assert status == "places"
+    assert agent.run_calls == [rio]
