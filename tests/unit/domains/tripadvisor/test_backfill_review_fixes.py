@@ -564,3 +564,59 @@ async def test_bulk_skips_cards_its_chain_already_missed() -> None:
     stmt = session.scalars.call_args_list[1].args[0]
     sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     assert "bulk_resolver_version" in sql
+
+
+# ---------------------------------------------------------------------------
+# A steward's município correction is never moved back by TA's page
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "city"),
+    [("State of Minas Gerais", "Uberlandia"), ("State of Mato Grosso", "Pocone")],
+    ids=["same-uf", "other-uf"],
+)
+async def test_steward_municipio_survives_ta_pointing_to_another_city(state, city) -> None:
+    from structlog.testing import capture_logs
+
+    from brave.domains.tripadvisor.ibge import IbgeMunicipio
+
+    # The steward's town: far from TA's city, no coords and no place_id — TA would move it.
+    chosen = IbgeMunicipio("3100000", "Outra", "MG", -21.0, -44.0)
+    page = {
+        **_geo(city, state),
+        "lat": -16.2,
+        "lng": -56.6,
+        "address": "Rua do TA",
+        "phone": "+55 65 1111",
+        "website": "http://ta",
+    }
+    ingest = _ingest(FakeTripAdvisorClient(fixture_address={555: page}))
+    ingest._ibge_records = [*ingest._ibge_records, chosen]
+    kept = {
+        "municipio": "Outra",
+        "municipio_id": "3100000",
+        "lat": None,
+        "lon": None,
+        "google_enriched": True,
+        "google_place_id": "ChIJ-x",
+        "weekday_text": ["seg: 8-18"],
+        "descricao_editorial": "Texto.",
+        "parent_rio_id": "p",
+        "parent_source_ref": "ibge:MG:3100000",
+        "municipio_steward": {"municipio_id": "3100000", "at": "2026-12-05T00:00:00+00:00"},
+    }
+    rio = _bulk_rio(**kept)
+    rio.municipio_id = "3100000"
+
+    with capture_logs() as logs, _ensure(ingest) as ensure:
+        status = await ingest.backfill_record(rio)
+
+    assert status == "ta"
+    assert (rio.uf, rio.municipio_id) == ("MG", "3100000")
+    assert {k: rio.normalized.get(k) for k in kept} == kept
+    assert not any(rio.normalized.get(k) for k in ("address", "phone", "website"))
+    assert rio.normalized["ta_backfilled_at"]
+    assert rio.dlq_reason != "municipio_nao_confirmado" and not ensure.called
+    assert "ta_backfill_municipio_steward_kept" in [e["event"] for e in logs]

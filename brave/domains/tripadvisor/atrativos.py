@@ -60,7 +60,12 @@ from brave.core.models import (
 from brave.core.nascente.service import store_raw
 from brave.core.quarantine import quarantine_poison
 from brave.core.rio.persist import persist_normalized
-from brave.core.rio.routing import STICKY_DLQ_REASONS, process_nascente_record, route_by_score
+from brave.core.rio.routing import (
+    MUNICIPIO_STEWARD_KEY,
+    STICKY_DLQ_REASONS,
+    process_nascente_record,
+    route_by_score,
+)
 from brave.domains.tripadvisor import sweep_progress
 from brave.domains.tripadvisor.client import SessionExpiredError
 from brave.domains.tripadvisor.ibge import (
@@ -1035,7 +1040,8 @@ class TripAdvisorAtrativosIngest:
         be TA's PARENT geo (often the touristic town next door), so inside the right UF it
         only overrides a município the record has no evidence of its own for: no place_id,
         and no coords — or coords farther than _SAME_UF_KEEP_KM from TA's city seat (a
-        homonym's point). TA's point and contact are a floor under Google's.
+        homonym's point). TA's point and contact are a floor under Google's. A município the
+        steward corrected is never moved: when TA points elsewhere, nothing of its page applies.
         """
         ta_uf = state_name_to_uf(geo.get("state_name") or "")
         if ta_uf is None:
@@ -1044,6 +1050,18 @@ class TripAdvisorAtrativosIngest:
         current = self._ibge(rio.municipio_id)
         current_ok = current is not None and current.uf == ta_uf
         match, distrito = self._resolve_ta_city(geo.get("city_name"), ta_uf)
+        if after.get(MUNICIPIO_STEWARD_KEY) and (
+            ta_uf != rio.uf or (match is not None and match.ibge_code != rio.municipio_id)
+        ):
+            if ta_uf != rio.uf:
+                after["ta_uf"] = None  # a conflicting ta_uf would hold the record (Places, copy)
+            logger.info(
+                "ta_backfill_municipio_steward_kept",
+                rio_id=str(rio.id),
+                ta_uf=ta_uf,
+                ta_municipio_id=match.ibge_code if match else None,
+            )
+            return "ta"
         ta_coords = self._ta_coords(geo, match)
         if current_ok and match is not None and match.ibge_code != current.ibge_code:
             lat, lon = after.get("lat"), after.get("lon")
