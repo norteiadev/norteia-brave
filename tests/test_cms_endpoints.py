@@ -862,6 +862,28 @@ def test_edit_municipio_moves_the_whole_record_and_marks_it(
 
 
 @pytest.mark.integration
+def test_edit_municipio_clears_a_conflicting_ta_uf_and_audits_it(
+    client, db_session: Session, unlock_editing, municipios
+):
+    """TA's other-UF verdict would keep the corrected record out of Places and the copywriter."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from brave.core.models import AuditLog  # noqa: PLC0415
+
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, ta_uf=_OTHER_UF)
+
+    assert _edit(client, rio, municipio_id=new).status_code == 200
+
+    db_session.expire_all()
+    assert "ta_uf" in rio.normalized and rio.normalized["ta_uf"] is None
+    audit = db_session.scalar(
+        select(AuditLog).where(AuditLog.action == "cms_edited", AuditLog.record_id == rio.id)
+    )
+    assert audit.before_state["ta_uf"] == _OTHER_UF
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("case", ["unknown", "other_uf", "null"])
 def test_edit_municipio_invalid_is_422_and_nothing_changes(
     client, db_session: Session, unlock_editing, municipios, enqueued, case

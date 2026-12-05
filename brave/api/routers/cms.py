@@ -1016,6 +1016,10 @@ def edit_atrativo(
             ]
             replaced.update({k: normalized[k] for k in stale})
             normalized.update(dict.fromkeys(stale))
+        if normalized.get("ta_uf") not in (None, rio.uf):
+            # TA's other-UF verdict holds a record out of Places/copy: the steward placed it.
+            replaced["ta_uf"] = normalized["ta_uf"]
+            normalized["ta_uf"] = None
         before_state.update(replaced, municipio_id=rio.municipio_id)
         rio.municipio_id = code
     normalized.update(sanitized_fields)
