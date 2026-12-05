@@ -44,6 +44,7 @@ STEWARD_HEADERS = {"X-Steward-Secret": STEWARD_SECRET}
 def app():
     """FastAPI app instance (module-scoped to avoid reimporting)."""
     from brave.api.main import app as _app  # noqa: PLC0415
+
     return _app
 
 
@@ -87,13 +88,15 @@ def _purge_committed_leftovers(db_engine):
 
     try:
         with db_engine.begin() as conn:
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 DELETE FROM rio_records r
                 WHERE (r.canonical_key LIKE 'atrativo:%' OR r.canonical_key LIKE 'destino:%')
                   AND NOT EXISTS (SELECT 1 FROM mar_records m WHERE m.rio_id = r.id)
                   AND NOT EXISTS (SELECT 1 FROM consent_log c WHERE c.rio_id = r.id)
                   AND NOT EXISTS (SELECT 1 FROM conversation_message cm WHERE cm.rio_id = r.id)
-            """))
+            """)
+            )
     except OperationalError:
         pass
 
@@ -265,9 +268,7 @@ def test_list_destinos_with_bearer(client, db_session: Session):
 
     # Verify our record is present with the expected shape
     ids = [item["id"] for item in body["items"]]
-    assert str(rio.id) in ids, (
-        f"Newly created rio {rio.id} should appear in destinos list"
-    )
+    assert str(rio.id) in ids, f"Newly created rio {rio.id} should appear in destinos list"
 
     item = next(i for i in body["items"] if i["id"] == str(rio.id))
     assert "routing" in item
@@ -445,9 +446,7 @@ def test_list_atrativos_with_bearer(client, db_session: Session):
     assert body["total"] >= 1
 
     ids = [item["id"] for item in body["items"]]
-    assert str(rio.id) in ids, (
-        f"Newly created atrativo {rio.id} should appear in list"
-    )
+    assert str(rio.id) in ids, f"Newly created atrativo {rio.id} should appear in list"
 
     item = next(i for i in body["items"] if i["id"] == str(rio.id))
     assert "sub_state" in item, "atrativo list item must have sub_state key"
@@ -492,9 +491,7 @@ def test_list_atrativos_pii_masked(client, db_session: Session):
     assert "phone_e164" not in response_str, (
         "phone_e164 MUST NOT appear anywhere in atrativo response (T-08-04 / LGPD)"
     )
-    assert "phone_masked" in response_str, (
-        "phone_masked MUST appear in atrativo response (T-08-04)"
-    )
+    assert "phone_masked" in response_str, "phone_masked MUST appear in atrativo response (T-08-04)"
 
 
 @pytest.mark.integration
@@ -516,9 +513,7 @@ def test_get_atrativo_detail_contacts_masked(client, db_session: Session):
     assert "phone_e164" not in contacts, (
         "normalized.contacts MUST NOT have phone_e164 key (T-08-04)"
     )
-    assert "phone_masked" in contacts, (
-        "normalized.contacts MUST have phone_masked key (T-08-04)"
-    )
+    assert "phone_masked" in contacts, "normalized.contacts MUST have phone_masked key (T-08-04)"
     # Raw value must not be present anywhere
     assert phone_raw not in str(body), (
         "Raw E.164 phone number MUST NOT appear in response (T-08-04 / LGPD)"
@@ -573,7 +568,9 @@ def test_get_atrativo_detail_events_and_engineering_fields(client, db_session: S
 
     # Engineering fields the Log tab / drawer header consume.
     for field in ("dlq_reason", "source", "processed_at", "score_version"):
-        assert field in body, f"detail body must include {field!r} for the Log tab; keys={list(body)}"
+        assert field in body, (
+            f"detail body must include {field!r} for the Log tab; keys={list(body)}"
+        )
     # source is derived from the backing NascenteRecord (_make_nascente → 'mtur').
     assert body["source"] == "mtur"
 
@@ -679,9 +676,7 @@ def test_advance_atrativo_success(client, db_session: Session, unlock_editing):
         headers=BEARER_HEADERS,
         json={"expected_state": "discovered", "next_state": "contacts_found"},
     )
-    assert r.status_code == 200, (
-        f"Expected 200 on valid advance, got {r.status_code}: {r.text}"
-    )
+    assert r.status_code == 200, f"Expected 200 on valid advance, got {r.status_code}: {r.text}"
 
     body = r.json()
     assert body.get("sub_state") == "contacts_found", (
@@ -699,9 +694,7 @@ def test_descarte_atrativo(client, db_session: Session):
     assert r.status_code == 200, f"Expected 200, got {r.status_code}: {r.text}"
 
     body = r.json()
-    assert body.get("routing") == "dlq", (
-        f"Expected routing='dlq', got {body.get('routing')!r}"
-    )
+    assert body.get("routing") == "dlq", f"Expected routing='dlq', got {body.get('routing')!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -732,9 +725,7 @@ def test_promote_broker_down_returns_202_pending(client, app, db_session: Sessio
     from brave.api.deps import get_publish_enqueue  # noqa: PLC0415
     from brave.core.models import AuditLog, RioRecord  # noqa: PLC0415
 
-    rio = _make_destino(
-        db_session, uf="PE", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED)
-    )
+    rio = _make_destino(db_session, uf="PE", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED))
     rio_id = rio.id
     db_session.commit()
 
@@ -759,9 +750,7 @@ def test_promote_broker_down_returns_202_pending(client, app, db_session: Sessio
 @pytest.mark.integration
 def test_promote_enqueues_publish(client, db_session: Session, enqueued):
     """A successful promote enqueues brave.publish_mar with the rio id → 202, queued."""
-    rio = _make_destino(
-        db_session, uf="MA", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED)
-    )
+    rio = _make_destino(db_session, uf="MA", routing="dlq", normalized=dict(_PROMOTABLE_NORMALIZED))
     rio_id = rio.id
     db_session.commit()
 
@@ -1094,9 +1083,7 @@ def test_list_nascente_unrouted_excludes_rio_twin(client, db_session: Session):
     unrouted = _make_nascente(db_session, uf="SE", entity_type="destination")
     db_session.commit()
 
-    r = client.get(
-        "/api/v1/nascente?uf=SE&unrouted=true&limit=500", headers=BEARER_HEADERS
-    )
+    r = client.get("/api/v1/nascente?uf=SE&unrouted=true&limit=500", headers=BEARER_HEADERS)
     assert r.status_code == 200, r.text
     ids = [i["id"] for i in r.json()["items"]]
     assert str(unrouted.id) in ids

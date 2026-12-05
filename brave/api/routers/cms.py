@@ -354,9 +354,8 @@ def list_destinos(
                 if rio.canonical_key and ":" in rio.canonical_key
                 else None
             ),
-            "name": (rio.normalized or {}).get("name") or (
-                (mar.canonical or {}).get("name") if mar else None
-            ),
+            "name": (rio.normalized or {}).get("name")
+            or ((mar.canonical or {}).get("name") if mar else None),
             # Público-geo município (nome) resolved at ingest — NOT PII.
             "municipio": (rio.normalized or {}).get("municipio"),
             "municipio_id": (rio.normalized or {}).get("municipio_id"),
@@ -384,20 +383,14 @@ def get_destino_detail(
     """
     rio = db.get(RioRecord, rio_id)
     if rio is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found")
 
     nascente = db.get(NascenteRecord, rio.nascente_id) if rio.nascente_id else None
-    mar = db.scalar(
-        select(MarRecord).where(MarRecord.rio_id == rio.id)
-    )
+    mar = db.scalar(select(MarRecord).where(MarRecord.rio_id == rio.id))
 
     audit_rows = list(
         db.scalars(
-            select(AuditLog)
-            .where(AuditLog.record_id == rio.id)
-            .order_by(AuditLog.created_at.asc())
+            select(AuditLog).where(AuditLog.record_id == rio.id).order_by(AuditLog.created_at.asc())
         ).all()
     )
 
@@ -406,12 +399,15 @@ def get_destino_detail(
     if mar:
         mar_id_str = str(mar.id)
         # Count total atrativos referencing this Mar parent
-        total_child = db.scalar(
-            select(func.count(RioRecord.id)).where(
-                RioRecord.entity_type == "attraction",
-                RioRecord.normalized["parent_mar_id"].as_string() == mar_id_str,
+        total_child = (
+            db.scalar(
+                select(func.count(RioRecord.id)).where(
+                    RioRecord.entity_type == "attraction",
+                    RioRecord.normalized["parent_mar_id"].as_string() == mar_id_str,
+                )
             )
-        ) or 0
+            or 0
+        )
 
         # Distribution by sub_state
         sub_state_rows = db.execute(
@@ -423,9 +419,7 @@ def get_destino_detail(
             .group_by(RioRecord.sub_state)
         ).all()
 
-        by_sub_state = {
-            (ss or "none"): count for ss, count in sub_state_rows
-        }
+        by_sub_state = {(ss or "none"): count for ss, count in sub_state_rows}
         child_atrativos = {"total": total_child, "by_sub_state": by_sub_state}
 
     return {
@@ -584,8 +578,12 @@ def transition_destino(
         # The publication module audits (transition_mar / promote_held), commits and
         # enqueues the publish — do not fall through to the generic transition audit.
         p = promote(
-            db, rio, actor="steward", enqueue=enqueue,
-            action="transition_mar", held_action="promote_held",
+            db,
+            rio,
+            actor="steward",
+            enqueue=enqueue,
+            action="transition_mar",
+            held_action="promote_held",
         )
         if p.routing != "mar":
             # D1: the reliability/liveness gate held the record in the Rio — 409 with
@@ -761,9 +759,7 @@ def list_atrativos(
     if parent_mar_id:
         # JSON subscript — emits normalized->>'parent_mar_id' in PG
         # NOT @> JSONB operator (Pitfall 2 — works for both JSON and JSONB columns)
-        stmt = stmt.where(
-            RioRecord.normalized["parent_mar_id"].as_string() == str(parent_mar_id)
-        )
+        stmt = stmt.where(RioRecord.normalized["parent_mar_id"].as_string() == str(parent_mar_id))
     if routing:
         stmt = stmt.where(RioRecord.routing == routing)
 
@@ -832,17 +828,13 @@ def get_atrativo_detail(
     """
     rio = db.get(RioRecord, rio_id)
     if rio is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RioRecord not found")
 
     nascente = db.get(NascenteRecord, rio.nascente_id) if rio.nascente_id else None
 
     audit_rows = list(
         db.scalars(
-            select(AuditLog)
-            .where(AuditLog.record_id == rio.id)
-            .order_by(AuditLog.created_at.asc())
+            select(AuditLog).where(AuditLog.record_id == rio.id).order_by(AuditLog.created_at.asc())
         ).all()
     )
 

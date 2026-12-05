@@ -12,7 +12,7 @@ reopen_from_error_report (CNTR-02):
 
 import unicodedata
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -62,8 +62,8 @@ def _attraction_review_recent(
     except (ValueError, TypeError):
         return False
     if review_dt.tzinfo is None:
-        review_dt = review_dt.replace(tzinfo=timezone.utc)
-    age = (now or datetime.now(timezone.utc)) - review_dt
+        review_dt = review_dt.replace(tzinfo=UTC)
+    age = (now or datetime.now(UTC)) - review_dt
     if age <= timedelta(days=max_age_days):
         return True
     try:
@@ -142,29 +142,58 @@ def _price_level_for_push(value: Any) -> int | None:
 # matches but is deliberately not a tipo (a water park is not a parque). Order matters:
 # the more specific keyword first.
 _CATEGORY_TIPO: tuple[tuple[str, str | None], ...] = (
-    ("praia", "praia"), ("beach", "praia"),
-    ("cachoeira", "cachoeira"), ("waterfall", "cachoeira"),
-    ("museu", "museu"), ("museum", "museu"), ("galeria", "museu"), ("galler", "museu"),
-    ("trilha", "trilha"), ("hiking", "trilha"), ("trail", "trilha"),
-    ("mirante", "mirante"), ("observat", "mirante"), ("panoramic", "mirante"),
+    ("praia", "praia"),
+    ("beach", "praia"),
+    ("cachoeira", "cachoeira"),
+    ("waterfall", "cachoeira"),
+    ("museu", "museu"),
+    ("museum", "museu"),
+    ("galeria", "museu"),
+    ("galler", "museu"),
+    ("trilha", "trilha"),
+    ("hiking", "trilha"),
+    ("trail", "trilha"),
+    ("mirante", "mirante"),
+    ("observat", "mirante"),
+    ("panoramic", "mirante"),
     ("lookout", "mirante"),
-    ("aquatic", None), ("diversoes", None), ("water park", None), ("amusement", None),
-    ("parque", "parque"), ("jardi", "parque"), ("natureza", "parque"), ("reserva", "parque"),
-    ("park", "parque"), ("garden", "parque"), ("nature", "parque"),
-    ("igreja", "centro_historico"), ("catedra", "centro_historico"),
-    ("religios", "centro_historico"), ("historic", "centro_historico"),
-    ("monumento", "centro_historico"), ("arquitet", "centro_historico"),
-    ("church", "centro_historico"), ("monument", "centro_historico"),
-    ("teatro", "show_cultural"), ("theat", "show_cultural"), ("festiva", "show_cultural"),
+    ("aquatic", None),
+    ("diversoes", None),
+    ("water park", None),
+    ("amusement", None),
+    ("parque", "parque"),
+    ("jardi", "parque"),
+    ("natureza", "parque"),
+    ("reserva", "parque"),
+    ("park", "parque"),
+    ("garden", "parque"),
+    ("nature", "parque"),
+    ("igreja", "centro_historico"),
+    ("catedra", "centro_historico"),
+    ("religios", "centro_historico"),
+    ("historic", "centro_historico"),
+    ("monumento", "centro_historico"),
+    ("arquitet", "centro_historico"),
+    ("church", "centro_historico"),
+    ("monument", "centro_historico"),
+    ("teatro", "show_cultural"),
+    ("theat", "show_cultural"),
+    ("festiva", "show_cultural"),
     ("centro cultural", "show_cultural"),
     ("pulgas", None),
-    ("vinicola", "experiencia_gastronomica"), ("adega", "experiencia_gastronomica"),
-    ("destilaria", "experiencia_gastronomica"), ("mercado", "experiencia_gastronomica"),
-    ("feira", "experiencia_gastronomica"), ("gastron", "experiencia_gastronomica"),
+    ("vinicola", "experiencia_gastronomica"),
+    ("adega", "experiencia_gastronomica"),
+    ("destilaria", "experiencia_gastronomica"),
+    ("mercado", "experiencia_gastronomica"),
+    ("feira", "experiencia_gastronomica"),
+    ("gastron", "experiencia_gastronomica"),
     ("winer", "experiencia_gastronomica"),
-    ("caverna", "esporte_aventura"), ("gruta", "esporte_aventura"),
-    ("aventura", "esporte_aventura"), ("mergulho", "esporte_aventura"),
-    ("rafting", "esporte_aventura"), ("cave", "esporte_aventura"),
+    ("caverna", "esporte_aventura"),
+    ("gruta", "esporte_aventura"),
+    ("aventura", "esporte_aventura"),
+    ("mergulho", "esporte_aventura"),
+    ("rafting", "esporte_aventura"),
+    ("cave", "esporte_aventura"),
 )
 
 
@@ -241,12 +270,29 @@ EDITORIAL_ATTRACTION_FIELDS: tuple[str, ...] = (
 # an active Mar row for a purely internal change.
 _NON_CANONICAL_KEYS = frozenset(
     {
-        "origem_value", "completude_value", "corroboracao_value", "atualidade_value",
-        "validacao_humana_value", "most_recent_review_at", "review_count", "contact",
-        "window_open", "last_inbound_at", "google_enriched", "google_fetched_at",
-        "ta_backfilled_at", "ta_uf", "descricao_attempts", "descricao_batch_expiries",
-        "descricao_gate", "descricao_rascunho", "descricao_groundedness",
-        "places_refreshed_at", "google_tipo_aceito", "categoria_liberada", "municipio_steward",
+        "origem_value",
+        "completude_value",
+        "corroboracao_value",
+        "atualidade_value",
+        "validacao_humana_value",
+        "most_recent_review_at",
+        "review_count",
+        "contact",
+        "window_open",
+        "last_inbound_at",
+        "google_enriched",
+        "google_fetched_at",
+        "ta_backfilled_at",
+        "ta_uf",
+        "descricao_attempts",
+        "descricao_batch_expiries",
+        "descricao_gate",
+        "descricao_rascunho",
+        "descricao_groundedness",
+        "places_refreshed_at",
+        "google_tipo_aceito",
+        "categoria_liberada",
+        "municipio_steward",
     }
 )
 
@@ -452,7 +498,8 @@ def build_push_payload(
         "name": canonical.get("name") or canonical.get("nome") or "",
         # Lane taxonomy `tipo` first (Places/discovery), else the TripAdvisor card
         # category (C6, raw in canonical["category"]) mapped onto the same vocabulary.
-        "type": canonical.get("tipo") or canonical.get("type")
+        "type": canonical.get("tipo")
+        or canonical.get("type")
         or tipo_from_category(canonical.get("category")),
         "municipio_ibge": municipio_ibge,
         "description": canonical.get("descricao_editorial"),
