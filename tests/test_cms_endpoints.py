@@ -969,6 +969,23 @@ def test_edit_municipio_reaches_the_api_payload_without_the_mark(
 
 
 @pytest.mark.integration
+def test_edit_municipio_of_a_destino_is_422_and_nothing_changes(
+    client, db_session: Session, unlock_editing, municipios, enqueued
+):
+    """A destino's município is its identity: correcting it here would parent it to itself."""
+    new = municipios("São Vicente")
+    rio = _make_destino(db_session, uf=_UF, routing="mar", normalized={"name": "Destino"})
+    db_session.commit()
+
+    r = _edit(client, rio, municipio_id=new)
+
+    assert r.status_code == 422, r.text
+    db_session.expire_all()
+    assert rio.municipio_id is None and rio.normalized == {"name": "Destino"}
+    assert enqueued == []
+
+
+@pytest.mark.integration
 def test_edit_without_municipio_only_merges_fields(client, db_session: Session, unlock_editing):
     rio = _make_atrativo(
         db_session, uf=_UF, routing="dlq", normalized={"name": "Antes", "municipio_id": "x"}

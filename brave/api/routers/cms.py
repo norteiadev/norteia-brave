@@ -259,8 +259,13 @@ def _municipio_correction(db: Session, rio: RioRecord, code: str) -> dict[str, A
     """The normalized keys a steward's município correction rewrites, all derived from ``code``.
 
     422 (nothing written) when ``code`` is not an IBGE município of the record's UF. Ensures
-    the new parent destino. The mark keeps every source from moving the record back.
+    the new parent destino. The mark keeps every source from moving the record back. Only an
+    atrativo has a parent: a destino would be made its own parent (422).
     """
+    if rio.entity_type != "attraction":
+        raise HTTPException(
+            status_code=422, detail="municipio_id só pode ser corrigido em um atrativo"
+        )
     municipio = db.get(Municipio, code)
     if municipio is None or municipio.uf != rio.uf:
         raise HTTPException(
