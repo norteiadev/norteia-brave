@@ -758,7 +758,8 @@ class TripAdvisorAtrativosIngest:
             steps.append(await self._backfill_ta(rio))
         normalized = rio.normalized or {}
         ta_uf = normalized.get("ta_uf")
-        if ta_uf and rio.uf and ta_uf != rio.uf:
+        # A steward's município correction beats TA's UF: the record is placed.
+        if ta_uf and rio.uf and ta_uf != rio.uf and not normalized.get(MUNICIPIO_STEWARD_KEY):
             if not normalized.get(TA_BACKFILLED_KEY):
                 return "municipio_pendente"
             return "municipio_nao_confirmado"

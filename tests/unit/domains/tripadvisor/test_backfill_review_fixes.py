@@ -620,3 +620,20 @@ async def test_steward_municipio_survives_ta_pointing_to_another_city(state, cit
     assert rio.normalized["ta_backfilled_at"]
     assert rio.dlq_reason != "municipio_nao_confirmado" and not ensure.called
     assert "ta_backfill_municipio_steward_kept" in [e["event"] for e in logs]
+
+
+@pytest.mark.asyncio
+async def test_steward_municipio_is_not_held_by_a_stale_ta_uf() -> None:
+    # Backfilled earlier with TA's other-UF verdict; the steward then confirmed MG.
+    agent = _Agent()
+    ingest = _ingest(FakeTripAdvisorClient(), places_agent=agent)
+    rio = _bulk_rio(
+        ta_uf="MT",
+        ta_backfilled_at="2026-12-01T00:00:00+00:00",
+        municipio_steward={"municipio_id": "3170107", "at": "2026-12-05T00:00:00+00:00"},
+    )
+
+    status = await ingest.backfill_record(rio)
+
+    assert status == "places"
+    assert agent.run_calls == [rio]
