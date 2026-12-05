@@ -207,6 +207,59 @@ def test_fix_links_the_new_municipio_destino_and_a_resweep_keeps_it(db):
     assert payload["destino"]["source_ref"] == "ibge:BA:2923506"
 
 
+def test_a_new_version_never_moves_the_municipio_a_steward_set(db):
+    """Steward CONFIRMED the município the source had; the source then changes its mind."""
+    steward = {"municipio_id": "2901601", "at": "2026-12-05T00:00:00+00:00"}
+    rio = _ta(
+        db,
+        municipio_id="2901601",
+        municipio="Andaraí",
+        parent_source_ref="ibge:BA:2901601",
+        municipio_steward=steward,
+    )
+    kept = {
+        k: (rio.normalized or {}).get(k)
+        for k in (
+            "municipio",
+            "municipio_id",
+            "parent_rio_id",
+            "parent_source_ref",
+            "distrito_name",
+            "distrito_municipio_ibge",
+            "municipio_steward",
+        )
+    }
+    v2 = store_raw(
+        db,
+        "tripadvisor",
+        rio.canonical_key or "",
+        "attraction",
+        "BA",
+        {
+            "name": "Praia",
+            "municipio_id": "2923506",
+            "uf": "BA",
+            "review_count": 31,
+            "parent_rio_id": str(uuid.uuid4()),
+            "parent_source_ref": "ibge:BA:2923506",
+            "canonical": {
+                "municipio": "Palmeiras",
+                "distrito_name": "Igatu",
+                "distrito_municipio_ibge": "2923506",
+            },
+        },
+    )
+    db.flush()
+
+    process_nascente_record(db, v2, ScoreConfig())
+
+    db.expire_all()
+    assert rio.nascente_id == v2.id
+    assert rio.municipio_id == "2901601"
+    assert {k: (rio.normalized or {}).get(k) for k in kept} == kept
+    assert rio.normalized["review_count"] == 31  # the rest still follows the source
+
+
 def test_fix_dry_run_writes_no_destino(db):
     """The dry run only looks the new município's destino up; --apply creates it."""
     code = "29" + uuid.uuid4().hex[:5]
