@@ -772,6 +772,218 @@ def test_promote_enqueues_publish(client, db_session: Session, enqueued):
 
 
 # ===========================================================================
+# ATRATIVOS — steward correction of the município (PATCH /edit with municipio_id)
+# ===========================================================================
+
+# Fake UFs: the destinos these tests commit never show up in another test's UF query.
+_UF, _OTHER_UF = "ZX", "ZY"
+
+
+@pytest.fixture
+def municipios(db_session: Session):
+    """Factory of committed IBGE reference rows, removed afterwards (the table is shared)."""
+    from brave.core.models import Municipio  # noqa: PLC0415
+
+    codes: list[str] = []
+
+    def _make(nome: str, uf: str = _UF) -> str:
+        code = uuid.uuid4().hex[:7]
+        db_session.add(Municipio(ibge_code=code, nome=nome, uf=uf, lat=-23.9, lng=-46.4))
+        db_session.commit()
+        codes.append(code)
+        return code
+
+    yield _make
+    db_session.rollback()
+    db_session.query(Municipio).filter(Municipio.ibge_code.in_(codes)).delete()
+    db_session.commit()
+
+
+def _in_wrong_municipio(
+    db_session: Session, old: str, *, routing: str = "dlq", **normalized
+) -> object:
+    """An atrativo the source put in município ``old``, linked to that destino."""
+    rio = _make_atrativo(
+        db_session,
+        uf=_UF,
+        routing=routing,
+        sub_state=None,
+        normalized={
+            "name": "Praia do Itararé",
+            "municipio": "Praia Grande",
+            "municipio_id": old,
+            "parent_rio_id": str(uuid.uuid4()),
+            "parent_source_ref": f"ibge:{_UF}:{old}",
+            "parent_mar_id": str(uuid.uuid4()),
+            **normalized,
+        },
+    )
+    rio.municipio_id = old
+    db_session.commit()
+    return rio
+
+
+def _edit(client, rio, **fields):
+    return client.patch(
+        f"/api/v1/atrativos/{rio.id}/edit", headers=STEWARD_HEADERS, json={"fields": fields}
+    )
+
+
+@pytest.mark.integration
+def test_edit_municipio_moves_the_whole_record_and_marks_it(
+    client, db_session: Session, unlock_editing, municipios
+):
+    from datetime import datetime  # noqa: PLC0415
+
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from brave.core.models import AuditLog, RioRecord  # noqa: PLC0415
+
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(
+        db_session,
+        old,
+        distrito_name="Solemar",
+        distrito_municipio_ibge=old,
+    )
+
+    # Names and linkage the client sends are ignored: the server derives them from the code.
+    r = _edit(client, rio, municipio_id=new, municipio="Errado", parent_source_ref="x")
+
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    destino = db_session.scalar(
+        select(RioRecord).where(RioRecord.canonical_key == f"ibge:{_UF}:{new}")
+    )
+    assert destino is not None and destino.entity_type == "destination"
+    n = rio.normalized
+    assert rio.municipio_id == n["municipio_id"] == new
+    assert n["municipio"] == "São Vicente"
+    assert (n["parent_rio_id"], n["parent_source_ref"]) == (str(destino.id), f"ibge:{_UF}:{new}")
+    assert n["parent_mar_id"] is None  # the new destino is not in Mar yet
+    assert n["distrito_name"] is None and n["distrito_municipio_ibge"] is None
+    assert n["municipio_steward"]["municipio_id"] == new
+    assert datetime.fromisoformat(n["municipio_steward"]["at"]).utcoffset().total_seconds() == 0
+    audit = db_session.scalar(
+        select(AuditLog).where(AuditLog.action == "cms_edited", AuditLog.record_id == rio.id)
+    )
+    assert audit.before_state["municipio_id"] == old
+    assert audit.before_state["distrito_name"] == "Solemar"  # provenance of what was dropped
+    assert audit.after_state["municipio_id"] == new
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", ["unknown", "other_uf", "null"])
+def test_edit_municipio_invalid_is_422_and_nothing_changes(
+    client, db_session: Session, unlock_editing, municipios, enqueued, case
+):
+    old = municipios("Praia Grande")
+    code = {
+        "unknown": "0000000",
+        "other_uf": municipios("Paraty", uf=_OTHER_UF),
+        "null": None,
+    }[case]
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+    before = dict(rio.normalized)
+
+    r = _edit(client, rio, municipio_id=code, name="Outro nome")
+
+    assert r.status_code == 422, r.text
+    db_session.expire_all()
+    assert rio.municipio_id == old
+    assert rio.normalized == before
+    assert enqueued == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fields", [{"name": "Praia do Itararé (SV)"}, {"municipio_id": None}])
+def test_edit_of_a_record_in_mar_enqueues_the_publish(
+    client, db_session: Session, unlock_editing, municipios, enqueued, fields
+):
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+    if "municipio_id" in fields:
+        fields = {"municipio_id": new}
+
+    r = _edit(client, rio, **fields)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["push_queued"] is True
+    assert enqueued == [str(rio.id)]
+    db_session.expire_all()
+    assert rio.processed_at is not None  # pending too: the outbox resends if the worker misses it
+
+
+@pytest.mark.integration
+def test_edit_out_of_mar_does_not_enqueue(client, db_session: Session, unlock_editing, enqueued):
+    rio = _make_atrativo(db_session, uf=_UF, routing="dlq")
+    db_session.commit()
+
+    r = _edit(client, rio, name="Outro nome")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["push_queued"] is False
+    assert enqueued == []
+
+
+@pytest.mark.integration
+def test_edit_in_mar_survives_a_broker_outage(
+    client, app, db_session: Session, unlock_editing, municipios
+):
+    from brave.api.deps import get_publish_enqueue  # noqa: PLC0415
+
+    def _broker_down(_rid: str) -> None:
+        raise RuntimeError("broker unreachable (simulated)")
+
+    app.dependency_overrides[get_publish_enqueue] = lambda: _broker_down
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+
+    r = _edit(client, rio, municipio_id=new)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["push_queued"] is False
+    db_session.expire_all()
+    assert rio.municipio_id == new  # committed before the enqueue
+
+
+@pytest.mark.integration
+def test_edit_municipio_reaches_the_api_payload_without_the_mark(
+    client, db_session: Session, unlock_editing, municipios
+):
+    from brave.core.mar.service import build_push_payload, upsert_mar_snapshot  # noqa: PLC0415
+
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, routing="mar")
+
+    assert _edit(client, rio, municipio_id=new).status_code == 200
+
+    db_session.expire_all()
+    mar = upsert_mar_snapshot(db_session, rio)
+    payload = build_push_payload(mar, rio)
+    assert payload["municipio_ibge"] == new
+    assert payload["destino"]["source_ref"] == f"ibge:{_UF}:{new}"
+    assert payload["destino"]["tourist_name"] == "São Vicente"
+    assert "municipio_steward" not in mar.canonical
+    assert "municipio_steward" not in str(payload)
+
+
+@pytest.mark.integration
+def test_edit_without_municipio_only_merges_fields(client, db_session: Session, unlock_editing):
+    rio = _make_atrativo(
+        db_session, uf=_UF, routing="dlq", normalized={"name": "Antes", "municipio_id": "x"}
+    )
+    db_session.commit()
+
+    r = _edit(client, rio, name="Depois", phone_e164="+5513999999999", municipio_steward={"a": 1})
+
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    assert rio.normalized == {"name": "Depois", "municipio_id": "x"}
+    assert rio.municipio_id is None and rio.processed_at is None
+
+
+# ===========================================================================
 # NASCENTE — read-only board cards (GET /api/v1/nascente)
 # ===========================================================================
 
