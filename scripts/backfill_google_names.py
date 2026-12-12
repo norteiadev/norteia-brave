@@ -10,6 +10,8 @@ google_name, supersedes the Mar row and dispatches publish_mar.
 Usage (worker container, which has the keys and RUN_REAL_EXTERNALS):
     python scripts/backfill_google_names.py            # dry run: candidates + a sample
     python scripts/backfill_google_names.py --apply
+    python scripts/backfill_google_names.py --republish  # re-snapshot records that have
+        google_name (after a display_name change) and publish the ones whose name moved
 """
 
 from __future__ import annotations
@@ -21,15 +23,41 @@ import sys
 from sqlalchemy import text
 
 from brave.clients.factory import clients_for
+from brave.core.mar.service import display_name, upsert_mar_snapshot
 from brave.core.models import RioRecord
 from brave.tasks.pipeline import (
     _PLACES_REFRESH_KEY_ENV,
+    _dispatch_chain,
     _enrich_agent,
     _enrich_ctx,
     _get_session,
     _refresh_one,
     _using,
+    publish_mar,
 )
+
+_WITH_GOOGLE_NAME = text("""
+    SELECT r.id, m.canonical->>'name'
+    FROM mar_records m JOIN rio_records r ON r.id = m.rio_id
+    WHERE m.superseded_by_id IS NULL AND m.retracted_at IS NULL
+      AND m.entity_type = 'attraction' AND r.routing = 'mar'
+      AND r.normalized->>'google_name' IS NOT NULL
+""")
+
+
+def republish(session: object) -> None:
+    moved = 0
+    for rio_id, published in session.execute(_WITH_GOOGLE_NAME).all():
+        rio = session.get(RioRecord, rio_id, with_for_update=True)
+        if display_name(rio.normalized or {}) == published:
+            continue
+        upsert_mar_snapshot(session, rio)
+        session.commit()
+        _dispatch_chain(publish_mar, str(rio_id))
+        moved += 1
+        print(f"  {published} → {display_name(rio.normalized or {})}")
+    print(f"republished: {moved}")
+
 
 # English generic word (as display_name), or a word that has an accent in Portuguese
 # written without one in a name with no accent at all ("Belem do Para").
@@ -52,6 +80,9 @@ def main(argv: list[str]) -> None:
     apply = "--apply" in argv
     session, _ = _get_session()
     try:
+        if "--republish" in argv:
+            republish(session)
+            return
         rows = session.execute(_CANDIDATES).all()
         print(f"candidates: {len(rows)}")
         for _rid, name in rows[:20]:
