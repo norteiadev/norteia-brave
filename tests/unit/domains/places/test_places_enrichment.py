@@ -121,6 +121,7 @@ def _details(
 ) -> dict:
     return {
         "place_id": "ChIJmatriz001",
+        "name": "Igreja Matriz de São Sebastião",
         "business_status": business_status,
         "formatted_address": "Praça Central, Porto Seguro - BA",
         "weekday_text": weekday_text if weekday_text is not None else [
@@ -164,6 +165,7 @@ async def test_match_persists_hours_and_liveness() -> None:
     assert rio.normalized["most_recent_review_at"] == recent_dt.isoformat()
     assert rio.normalized["place_id_cache"] == "ChIJmatriz001"
     assert rio.normalized["google_place_id"] == "ChIJmatriz001"
+    assert rio.normalized["google_name"] == "Igreja Matriz de São Sebastião"
     assert rio.normalized["lat"] == _G_LAT  # Google coords adopted
     assert rio.normalized["lon"] == _G_LNG
     assert rio.normalized["google_enriched"] is True

@@ -1115,6 +1115,11 @@ class PlacesEnrichmentAgent:
             new_normalized["place_id_cache"] = place_id
             new_normalized["google_place_id"] = place_id
             new_normalized["google_fetched_at"] = ref_date.isoformat()
+            # Google's pt-BR name for the place (Details asks language pt-BR): TA leaks an
+            # English name when its location has none in Portuguese ("Juscelino Kubitschek
+            # Bridge"). Kept apart; the Mar snapshot picks the display name (display_name).
+            if details.get("name"):
+                new_normalized["google_name"] = details["name"]
 
             # Structured operational fields (discrete keys, NEVER in the description prose).
             phone = details.get("international_phone_number")
