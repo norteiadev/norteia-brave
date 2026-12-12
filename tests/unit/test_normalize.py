@@ -68,3 +68,21 @@ def test_name_key_folds_accents_connectors_punctuation_and_spaces():
     assert name_key("Igreja e Convento") == "igrejaconvento"
     assert name_key("Gruta Lapão") != name_key("Gruta Lapinha")
     assert name_key(None) == name_key("") == ""
+
+
+# AJ-17: a source that drops accents (TripAdvisor) gets them back, any lane.
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Igreja Sao Jose", "Igreja São José"),
+        ("Cachoeira da Ressurreicao", "Cachoeira da Ressurreição"),
+        ("Piscinas Naturais de Pajucara", "Piscinas Naturais de Pajuçara"),
+        ("Igreja Santo Antônio", "Igreja Santo Antônio"),  # already accented
+        ("Rio Para", "Rio Para"),  # para/Pará is ambiguous: untouched
+        ("Praia do Forte", "Praia do Forte"),
+    ],
+)
+def test_normalize_name_restores_accents(raw: str, expected: str) -> None:
+    from brave.core.rio.normalize import normalize_name
+
+    assert normalize_name(raw) == expected
