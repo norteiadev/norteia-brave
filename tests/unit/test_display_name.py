@@ -18,6 +18,13 @@ from brave.core.mar.service import display_name
         ("Beach Park", "Beach Park", "Beach Park"),
         # Google names another thing (no shared proper word): TA's stays.
         ("Farofa Waterfall", "Restaurante Serra Verde", "Farofa Waterfall"),
+        # Different names: TA's stays, with Google's accents on the same words.
+        ("Igreja Santo Antonio", "Paróquia Santo Antônio", "Igreja Santo Antônio"),
+        (
+            "Igreja Matriz Sao Jose do Avai",
+            "Matriz São José do Avahy",
+            "Igreja Matriz São José do Avai",
+        ),
         # A casing-only difference is not a fix.
         ("Praia de Camburi", "PRAIA DE CAMBURI", "Praia de Camburi"),
         # Portuguese TA name: untouched, whatever Google says.

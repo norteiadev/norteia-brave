@@ -318,26 +318,33 @@ def _fold(name: str) -> str:
 
 
 def display_name(normalized: dict[str, Any]) -> str:
-    """The attraction's name for the platform: TA's, unless Google's pt-BR one is the fix.
+    """The attraction's name for the platform: TA's, fixed by Google's pt-BR one.
 
-    Google's name (``google_name``, Details in pt-BR) wins only when TA's is the same name
-    without its accents ("Belem do Para" → "Belém do Pará") or TA's carries a generic English
-    word Google's lacks, the two sharing a proper word ("Juscelino Kubitschek Bridge" →
-    "Ponte Juscelino Kubitschek"). A proper name in English ("Beach Park") stays: Google
-    calls it the same.
+    Google's name (``google_name``, Details in pt-BR) replaces TA's only when TA's carries a
+    generic English word Google's lacks, the two sharing a proper word ("Juscelino
+    Kubitschek Bridge" → "Ponte Juscelino Kubitschek"). Otherwise TA's name stays, with
+    the accents Google writes on the same words ("Igreja Santo Antonio" + "Paróquia Santo
+    Antônio" → "Igreja Santo Antônio"). A proper name in English ("Beach Park") stays:
+    Google calls it the same.
     """
     name: str = normalized.get("name") or ""
     google = (normalized.get("google_name") or "").strip()
     if not name or not google or google == name:
         return name
-    if _fold(google) == _fold(name):
-        accents = sum(not c.isascii() for c in google) > sum(not c.isascii() for c in name)
-        return google if accents else name
     if _ENGLISH_TERM.search(name) and not _ENGLISH_TERM.search(google):
         words = {w for w in _fold(_ENGLISH_TERM.sub(" ", name)).split() if len(w) > 2}
         if words & set(_fold(google).split()):
             return google
-    return name
+    accented = {_fold(w): w for w in re.findall(r"\w+", google) if not w.isascii()}
+
+    def restore(m: re.Match[str]) -> str:
+        word = m.group()
+        fixed = accented.get(_fold(word)) if word.isascii() else None
+        if not fixed:
+            return word
+        return fixed[0].upper() + fixed[1:] if word[0].isupper() else fixed.lower()
+
+    return re.sub(r"\w+", restore, name)
 
 
 def upsert_mar_snapshot(session: Session, rio_record: RioRecord) -> MarRecord:
