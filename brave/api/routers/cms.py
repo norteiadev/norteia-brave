@@ -1049,14 +1049,14 @@ def edit_atrativo(
         after_state={"edited_keys": list(sanitized_fields.keys()), **correction, **decided},
         actor="steward",
     )
-    in_mar = rio.routing == "mar"
-    if in_mar:
+    if rio.routing == "mar":
         rio.processed_at = datetime.now(UTC)  # sync._needs_sync: pending if the enqueue is lost
-    publishable = in_mar and has_active_mar(db, rio.id)
+    in_mar = has_active_mar(db, rio.id)
+    publish = in_mar and rio.routing == "mar"
     db.commit()
 
     push_queued = False
-    if publishable:
+    if publish:
         try:
             enqueue(str(rio_id))
             push_queued = True

@@ -345,15 +345,19 @@ _NON_CANONICAL_KEYS = frozenset(
 
 # Generic English place words TripAdvisor leaks into a name when the location has no
 # Portuguese name of its own: "Juscelino Kubitschek Bridge", "Flamengo Museum" (AJ-17).
-# Not "cave": in Portuguese it is a wine cellar ("Cave Geisse").
 _ENGLISH_TERM = re.compile(
     r"\b(?:beach|waterfalls?|falls|bridge|museum|church|cathedral|chapel|basilica|"
     r"sanctuary|shrine|archdiocese|convent|monastery|square|gardens?|hill|fort|fortress|"
     r"lake|lagoon|island|market|palace|theat(?:er|re)|monument|statue|viewpoint|lookout|"
-    r"forest|tower|river|dunes|trail|mountain|peak|bay|lighthouse|stadium|street|"
+    r"forest|tower|river|cave|dunes|trail|mountain|peak|bay|lighthouse|stadium|street|"
     r"of|the)\b",
     re.IGNORECASE,
 )
+
+
+# In Portuguese "cave" is a wine cellar and opens the name ("Cave Geisse"); the English word
+# closes it ("Lapa Doce Cave"). Only the name review ignores it: Google still replaces it.
+_LEADING_CAVE = re.compile(r"^\W*cave\b", re.IGNORECASE)
 
 
 def _fold(name: str) -> str:
@@ -395,17 +399,18 @@ def display_name(normalized: dict[str, Any]) -> str:
 
 def english_name_pending(normalized: dict[str, Any]) -> bool:
     """True when the name that would publish still has an English term nobody accepted (AJ-17)."""
-    return bool(_ENGLISH_TERM.search(display_name(normalized))) and (
+    name = _LEADING_CAVE.sub("", display_name(normalized))
+    return bool(_ENGLISH_TERM.search(name)) and (
         normalized.get(NOME_ACEITO_KEY) != normalized.get("name")
     )
 
 
 def has_active_mar(session: Session, rio_id: uuid.UUID) -> bool:
-    """True when the record has a live Mar row, the only thing a publish can send."""
+    """True when the record has an active (not superseded) Mar row: it has reached Mar."""
     stmt = select(MarRecord.id).where(
         MarRecord.rio_id == rio_id, MarRecord.superseded_by_id.is_(None)
     )
-    return session.scalars(stmt).first() is not None
+    return session.scalar(stmt) is not None
 
 
 def upsert_mar_snapshot(session: Session, rio_record: RioRecord) -> MarRecord:

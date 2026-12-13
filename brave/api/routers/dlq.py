@@ -434,10 +434,11 @@ def accept_name_dlq_record(
         actor="steward",
     )
     in_mar = has_active_mar(db, rio.id)
+    publish = in_mar and after_state["routing"] == "mar"
     db.commit()
 
     push_queued = False
-    if in_mar and after_state["routing"] == "mar":
+    if publish:
         try:
             enqueue(str(rio_id))
             push_queued = True

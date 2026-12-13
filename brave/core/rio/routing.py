@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -21,8 +20,9 @@ from brave.core.mar.service import (
     _attraction_review_recent,
     display_name,
     english_name_pending,
+    has_active_mar,
 )
-from brave.core.models import MarRecord, NascenteRecord, RioRecord
+from brave.core.models import NascenteRecord, RioRecord
 from brave.core.repositories import SqlAlchemyRioRepository
 from brave.core.rio.dedup import compute_embedding, find_duplicate
 from brave.core.rio.label import label_entity
@@ -621,14 +621,8 @@ def reprocess_record(
         raise ValueError(f"RioRecord {rio_id} not found")
 
     route_by_score(session, rio, config, override_verdicts=override_verdicts)
-    if rio.routing == "mar" and not override_verdicts:
-        active_mar = session.scalar(
-            select(MarRecord.id).where(
-                MarRecord.rio_id == rio.id, MarRecord.superseded_by_id.is_(None)
-            )
-        )
-        if active_mar is None:
-            rio.routing, rio.dlq_reason = "dlq", "awaiting_promotion"
+    if rio.routing == "mar" and not override_verdicts and not has_active_mar(session, rio.id):
+        rio.routing, rio.dlq_reason = "dlq", "awaiting_promotion"
     session.flush()
 
     return rio

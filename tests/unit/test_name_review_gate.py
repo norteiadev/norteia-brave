@@ -169,5 +169,10 @@ def test_a_new_record_held_for_review_logs_one_routed_event() -> None:
     assert "Farofa Waterfall" in routed["message"]
 
 
-def test_cave_is_portuguese_for_a_wine_cellar() -> None:
+def test_cave_opening_a_name_is_portuguese_for_a_wine_cellar() -> None:
     assert _route(_rio(name="Cave Geisse")) == ("mar", None)
+
+
+def test_cave_closing_a_name_is_english() -> None:
+    assert _route(_rio(name="Lapa Doce Cave")) == ("dlq", "nome_em_ingles")
+    assert _route(_rio(name="Lapa Doce Cave", google_name="Gruta da Lapa Doce")) == ("mar", None)
