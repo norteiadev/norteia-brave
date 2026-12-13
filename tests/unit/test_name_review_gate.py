@@ -138,3 +138,36 @@ def test_accepted_name_stays_internal_to_brave() -> None:
     assert mar.canonical["name"] == "Beach Park"
     assert "nome_aceito" not in mar.canonical
     assert "nome_aceito" not in str(build_push_payload(mar, rio))
+
+
+def test_a_new_record_held_for_review_logs_one_routed_event() -> None:
+    from unittest.mock import MagicMock, patch
+
+    import brave.core.rio.routing as routing
+    from brave.core.models import NascenteRecord
+
+    nascente = NascenteRecord(
+        id=uuid.uuid4(),
+        source="tripadvisor",
+        source_ref="tripadvisor:attraction:1",
+        entity_type="attraction",
+        uf="BA",
+        payload={"name": "Farofa Waterfall", **_SCORE_MAR},
+        content_hash="deadbeef",
+    )
+    repo = MagicMock()
+    repo.get_by_canonical_key.return_value = None
+    with (
+        patch.object(routing, "_rio_repo", repo),
+        patch.object(routing, "find_duplicate", return_value=None),
+        patch.object(routing, "record_event") as record_event,
+    ):
+        rio = routing.process_nascente_record(MagicMock(), nascente, ScoreConfig())
+
+    assert rio.dlq_reason == "nome_em_ingles"
+    [routed] = [c.kwargs for c in record_event.call_args_list if c.kwargs["stage"] == "routed"]
+    assert "Farofa Waterfall" in routed["message"]
+
+
+def test_cave_is_portuguese_for_a_wine_cellar() -> None:
+    assert _route(_rio(name="Cave Geisse")) == ("mar", None)

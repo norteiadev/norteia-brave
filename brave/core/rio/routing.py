@@ -557,6 +557,8 @@ def process_nascente_record(
         rio_id=rio.id,
         data={"score": _score, "score_version": rio.score_version},
     )
+    if rio.dlq_reason == NOME_EM_INGLES_REASON:
+        return rio  # the name gate already logged this record's "routed" event
     record_event(
         session,
         source=nascente.source,
