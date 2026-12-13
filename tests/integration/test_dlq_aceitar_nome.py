@@ -110,6 +110,15 @@ def _atrativo(
     return rio
 
 
+def _published(db_session, rio) -> RioRecord:
+    """Give ``rio`` the active Mar row of a record that already reached Mar."""
+    from brave.core.mar.service import upsert_mar_snapshot
+
+    upsert_mar_snapshot(db_session, rio)
+    db_session.commit()
+    return rio
+
+
 def _accept(client, rio):
     return client.patch(f"/api/v1/dlq/{rio.id}/aceitar-nome", headers=HEADERS)
 
@@ -122,7 +131,7 @@ def _audit(db_session, rio, action: str) -> AuditLog | None:
 
 @pytest.mark.integration
 def test_accept_records_the_name_audits_and_leaves_the_dlq(client, db_session, enqueued) -> None:
-    rio = _atrativo(db_session)
+    rio = _published(db_session, _atrativo(db_session))  # was in Mar before the gate
 
     r = _accept(client, rio)
 
@@ -132,6 +141,7 @@ def test_accept_records_the_name_audits_and_leaves_the_dlq(client, db_session, e
         "rio_id": str(rio.id),
         "routing": "mar",
         "dlq_reason": None,
+        "in_mar": True,
         "push_queued": True,
     }
     assert enqueued == [str(rio.id)]
@@ -142,6 +152,22 @@ def test_accept_records_the_name_audits_and_leaves_the_dlq(client, db_session, e
     assert audit is not None and audit.actor == "steward"
     assert audit.before_state["dlq_reason"] == "nome_em_ingles"
     assert audit.after_state == {"routing": "mar", "dlq_reason": None, "nome_aceito": "Beach Park"}
+
+
+@pytest.mark.integration
+def test_accept_of_a_never_published_record_queues_nothing(client, db_session, enqueued) -> None:
+    """No Mar row: a publish would be a no-op, so the response must not claim one."""
+    rio = _atrativo(db_session)
+
+    r = _accept(client, rio)
+
+    assert r.status_code == 200, r.text
+    assert (r.json()["routing"], r.json()["in_mar"], r.json()["push_queued"]) == (
+        "mar",
+        False,
+        False,
+    )
+    assert enqueued == []
 
 
 @pytest.mark.integration

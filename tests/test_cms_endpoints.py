@@ -808,8 +808,17 @@ def _in_wrong_municipio(
         },
     )
     rio.municipio_id = old
+    if routing == "mar":
+        _publish_to_mar(db_session, rio)
     db_session.commit()
     return rio
+
+
+def _publish_to_mar(db_session: Session, rio) -> None:
+    """The active Mar row a record in Mar carries."""
+    from brave.core.mar.service import upsert_mar_snapshot  # noqa: PLC0415
+
+    upsert_mar_snapshot(db_session, rio)
 
 
 def _edit(client, rio, **fields):
@@ -1007,33 +1016,30 @@ def test_edit_without_municipio_only_merges_fields(client, db_session: Session, 
 
     assert r.status_code == 200, r.text
     db_session.expire_all()
-    assert rio.normalized == {"name": "Depois", "municipio_id": "x"}
+    assert rio.normalized == {"name": "Depois", "municipio_id": "x", "nome_aceito": "Depois"}
     assert rio.municipio_id is None and rio.processed_at is None
 
 
+_SCORE_MAR_INPUTS = {
+    "origem_value": 100.0,
+    "completude_value": 100.0,
+    "corroboracao_value": 100.0,
+    "atualidade_value": 100.0,
+}
+
+
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    ("new_name", "routing", "reason"),
-    [
-        ("Cachoeira da Farofa", "mar", None),
-        ("Farofa Falls", "dlq", "nome_em_ingles"),
-    ],
-)
-def test_edit_name_re_routes_a_record_held_for_name_review(
-    client, db_session: Session, unlock_editing, enqueued, new_name, routing, reason
+@pytest.mark.parametrize("new_name", ["Cachoeira da Farofa", "Farofa Falls"])
+def test_edit_name_accepts_it_and_releases_a_record_held_for_name_review(
+    client, db_session: Session, unlock_editing, enqueued, new_name
 ):
+    """The name a steward types is their decision, English term or not (AJ-17)."""
     rio = _make_atrativo(
         db_session,
         uf=_UF,
         routing="dlq",
         sub_state=None,
-        normalized={
-            "name": "Farofa Waterfall",
-            "origem_value": 100.0,
-            "completude_value": 100.0,
-            "corroboracao_value": 100.0,
-            "atualidade_value": 100.0,
-        },
+        normalized={"name": "Farofa Waterfall", **_SCORE_MAR_INPUTS},
     )
     rio.dlq_reason = "nome_em_ingles"
     db_session.commit()
@@ -1042,9 +1048,44 @@ def test_edit_name_re_routes_a_record_held_for_name_review(
 
     assert r.status_code == 200, r.text
     db_session.expire_all()
-    assert (rio.routing, rio.dlq_reason) == (routing, reason)
-    assert r.json()["push_queued"] is (routing == "mar")
-    assert enqueued == ([str(rio.id)] if routing == "mar" else [])
+    assert (rio.routing, rio.dlq_reason) == ("mar", None)
+    assert rio.normalized["nome_aceito"] == new_name
+    # Never published: nothing to queue.
+    assert r.json()["push_queued"] is False and enqueued == []
+
+
+@pytest.mark.integration
+def test_renaming_a_record_in_mar_never_takes_it_out_of_the_api(
+    client, db_session: Session, unlock_editing, enqueued
+):
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from brave.config.settings import ScoreConfig  # noqa: PLC0415
+    from brave.core.models import AuditLog  # noqa: PLC0415
+    from brave.core.rio.routing import route_by_score  # noqa: PLC0415
+
+    rio = _make_atrativo(
+        db_session,
+        uf=_UF,
+        routing="mar",
+        sub_state=None,
+        normalized={"name": "Parque da Farofa", **_SCORE_MAR_INPUTS},
+    )
+    _publish_to_mar(db_session, rio)
+    db_session.commit()
+
+    r = _edit(client, rio, name="Farofa Waterfall")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["push_queued"] is True and enqueued == [str(rio.id)]
+    db_session.expire_all()
+    route_by_score(db_session, rio, ScoreConfig())  # any later re-score
+    assert (rio.routing, rio.dlq_reason) == ("mar", None)
+    db_session.rollback()
+    audit = db_session.scalar(
+        select(AuditLog).where(AuditLog.action == "cms_edited", AuditLog.record_id == rio.id)
+    )
+    assert audit.after_state["nome_aceito"] == "Farofa Waterfall"
 
 
 # ===========================================================================

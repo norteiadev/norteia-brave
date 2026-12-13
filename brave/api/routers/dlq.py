@@ -33,7 +33,7 @@ from brave.config.runtime import load_effective_config
 from brave.config.settings import StewardConfig
 from brave.core.atrativos.state_machine import advance_sub_state
 from brave.core.mar.publication import promote
-from brave.core.mar.service import NOME_ACEITO_KEY, NOME_EM_INGLES_REASON
+from brave.core.mar.service import NOME_ACEITO_KEY, NOME_EM_INGLES_REASON, has_active_mar
 from brave.core.models import AuditLog, RioRecord
 from brave.core.repositories import SqlAlchemyDlqRepository
 from brave.core.rio.persist import persist_normalized
@@ -406,8 +406,9 @@ def accept_name_dlq_record(
 ) -> dict:
     """Steward accepts the name of a record held as nome_em_ingles ("Beach Park") (AJ-17).
 
-    The acceptance is stored for that exact name and the record is re-scored; if it lands
-    in Mar its publish is enqueued (a no-op for a record that never had a Mar row).
+    The acceptance is stored for that exact name and the record is re-scored. ``in_mar`` says
+    it has an active Mar row; only then, and back on routing "mar", is its publish enqueued
+    (a record that never reached Mar enters by the normal promotion).
 
     422 when the record is not in DLQ on nome_em_ingles.
     """
@@ -432,16 +433,23 @@ def accept_name_dlq_record(
         after_state={**after_state, NOME_ACEITO_KEY: name},
         actor="steward",
     )
+    in_mar = has_active_mar(db, rio.id)
     db.commit()
 
     push_queued = False
-    if after_state["routing"] == "mar":
+    if in_mar and after_state["routing"] == "mar":
         try:
             enqueue(str(rio_id))
             push_queued = True
         except Exception as exc:  # noqa: BLE001 — broker down: the outbox recovers it
             logger.error("publish_enqueue_failed", rio_id=str(rio_id), error=str(exc))
-    return {"status": "ok", "rio_id": str(rio_id), **after_state, "push_queued": push_queued}
+    return {
+        "status": "ok",
+        "rio_id": str(rio_id),
+        **after_state,
+        "in_mar": in_mar,
+        "push_queued": push_queued,
+    }
 
 
 @router.post(
