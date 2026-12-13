@@ -165,11 +165,20 @@ const REASONS: Record<string, ReasonInfo> = {
  * Toast after "Aceitar nome". The score gate can still hold the record, and one
  * that never had a Mar row is not published until a promotion.
  */
-export function acceptNameMessage({ routing, in_mar }: { routing?: string; in_mar: boolean }): string {
+export function acceptNameMessage({
+  routing,
+  in_mar,
+  push_queued,
+}: {
+  routing?: string;
+  in_mar: boolean;
+  push_queued: boolean;
+}): string {
   if (routing === "dlq") return "Nome aceito; o registro segue na DLQ por score.";
-  return in_mar
+  if (!in_mar) return "Nome aceito; o registro aguarda a promoção para o Mar.";
+  return push_queued
     ? "Nome aceito; publicação enfileirada."
-    : "Nome aceito; o registro aguarda a promoção para o Mar.";
+    : "Nome aceito; a publicação sai na próxima rodada do outbox.";
 }
 
 // The score gate writes free text with the score embedded (routing.py).

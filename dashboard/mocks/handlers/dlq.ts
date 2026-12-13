@@ -166,7 +166,7 @@ export function dlqValidateError(status = 500) {
 }
 
 export function dlqAcceptNameSuccess(
-  result: { routing: "mar" | "dlq"; dlq_reason: string | null; in_mar: boolean } = {
+  result: { routing: "mar" | "dlq"; dlq_reason: string | null; in_mar: boolean; push_queued?: boolean } = {
     routing: "mar",
     dlq_reason: null,
     in_mar: true,

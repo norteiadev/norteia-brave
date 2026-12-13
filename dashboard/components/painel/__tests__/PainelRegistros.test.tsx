@@ -630,6 +630,24 @@ describe("Registros — single actions with undo", () => {
     await waitFor(() => expect(count("GET /atrativos/rio-1")).toBeGreaterThan(loads));
   });
 
+  it("Aceitar nome with the publish not queued (broker down) says the outbox will send it", async () => {
+    server.use(
+      atrativoDetailSuccess({ ...DETAIL, dlq_reason: "nome_em_ingles" }),
+      dlqAcceptNameSuccess({ routing: "mar", dlq_reason: null, in_mar: true, push_queued: false }),
+    );
+    const ui = mount();
+    const detail = await openMercado(ui);
+    await detail.findByTestId("registros-motivo");
+
+    fakeTimers();
+    fireEvent.click(detail.getByRole("button", { name: "Aceitar nome" }));
+    await expireWindow();
+
+    expect(
+      await ui.findByText("Nome aceito; a publicação sai na próxima rodada do outbox."),
+    ).toBeInTheDocument();
+  });
+
   it("Aceitar nome on a record with no Mar row says it still waits for promotion", async () => {
     server.use(
       atrativoDetailSuccess({ ...DETAIL, dlq_reason: "nome_em_ingles" }),
