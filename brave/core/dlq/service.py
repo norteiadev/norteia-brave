@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from brave.config.runtime import load_effective_config
 from brave.config.settings import ScoreConfig
-from brave.core.mar.service import RECENCIA_DISPENSADA_KEY, promote_to_mar
+from brave.core.mar.service import NOME_ACEITO_KEY, RECENCIA_DISPENSADA_KEY, promote_to_mar
 from brave.core.models import MarRecord, RioRecord
 from brave.core.rio.routing import reprocess_record
 
@@ -60,8 +60,10 @@ def validate_and_promote_rio(
     normalized = dict(rio.normalized or {})
     normalized["validacao_humana_value"] = 100.0
     if waive_recency and rio.entity_type == "attraction":
-        # A steward's single-record validation waives the recency rule for good (#188).
+        # A steward's single-record validation waives the recency rule for good (#188) and
+        # accepts the name they saw (AJ-17). Batch paths do neither.
         normalized[RECENCIA_DISPENSADA_KEY] = {"at": datetime.now(UTC).isoformat()}
+        normalized[NOME_ACEITO_KEY] = normalized.get("name")
     rio.normalized = normalized
     flag_modified(rio, "normalized")
     session.flush()
