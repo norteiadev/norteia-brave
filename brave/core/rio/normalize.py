@@ -4,8 +4,11 @@ These functions normalize raw payload fields into a consistent form
 before scoring and dedup comparison.
 """
 
+import json
 import re
 import unicodedata
+from functools import cache
+from pathlib import Path
 
 # Lowercase PT-BR connectors inside a name ("Praia do Forte", "São João del-Rei").
 _CONNECTORS = frozenset(
@@ -68,9 +71,7 @@ def normalize_name(name: str) -> str:
     name = re.sub(r"\s+", " ", name.strip())
     # A shouted name ("IGREJA MATRIZ DE SANTANA") is not a row of acronyms: lowercase it
     # first, then the PT-BR rules apply. Only short all-caps names ("MASP") stay verbatim.
-    if name.upper() == name and any(
-        sum(c.isalpha() for c in w) > 4 for w in _TOKEN.split(name)
-    ):
+    if name.upper() == name and any(sum(c.isalpha() for c in w) > 4 for w in _TOKEN.split(name)):
         name = name.lower()
     parts = _TOKEN.split(name)
     seps = _TOKEN.findall(name)
@@ -79,7 +80,36 @@ def normalize_name(name: str) -> str:
         out.append(_case_word(word, first=(i == 0)))
         if i < len(seps):
             out.append(seps[i])
-    return "".join(out)
+    return restore_accents("".join(out))
+
+
+@cache
+def _accents() -> dict[str, str]:
+    """Unaccented → accented PT-BR word ("conceicao" → "conceição"), from pt_accents.json.
+
+    Built from the IBGE município names and the reviewed Brave names (AJ-17, 12/2026):
+    a word enters only when its accented form clearly dominates; words whose unaccented
+    form is Portuguese too (para/Pará, e/é, publico/público) are left out.
+    """
+    path = Path(__file__).with_name("pt_accents.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def restore_accents(name: str) -> str:
+    """Put back the accents a source dropped: "Igreja Sao Jose" → "Igreja São José".
+
+    Any lane: TripAdvisor and others hand over names without accents. Only an all-ASCII
+    word in the dictionary changes; its first letter keeps the source's case.
+    """
+
+    def one(m: re.Match[str]) -> str:
+        word = m.group()
+        fixed = _accents().get(word.lower()) if word.isascii() else None
+        if not fixed:
+            return word
+        return fixed[0].upper() + fixed[1:] if word[0].isupper() else fixed
+
+    return re.sub(r"\w+", one, name)
 
 
 # Connectors a second TA card of the same place drops or swaps ("Praia Itaúnas").

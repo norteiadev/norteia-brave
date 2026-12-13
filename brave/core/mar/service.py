@@ -10,6 +10,7 @@ reopen_from_error_report (CNTR-02):
   Locates active MarRecord by source_ref, resets its linked RioRecord to routing='dlq'.
 """
 
+import re
 import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -293,8 +294,57 @@ _NON_CANONICAL_KEYS = frozenset(
         "google_tipo_aceito",
         "categoria_liberada",
         "municipio_steward",
+        "google_name",
     }
 )
+
+# Generic English place words TripAdvisor leaks into a name when the location has no
+# Portuguese name of its own: "Juscelino Kubitschek Bridge", "Flamengo Museum" (AJ-17).
+_ENGLISH_TERM = re.compile(
+    r"\b(?:beach|waterfalls?|falls|bridge|museum|church|cathedral|chapel|basilica|"
+    r"sanctuary|shrine|archdiocese|convent|monastery|square|gardens?|hill|fort|fortress|"
+    r"lake|lagoon|island|market|palace|theat(?:er|re)|monument|statue|viewpoint|lookout|"
+    r"forest|tower|river|cave|dunes|trail|mountain|peak|bay|lighthouse|stadium|street|"
+    r"of|the)\b",
+    re.IGNORECASE,
+)
+
+
+def _fold(name: str) -> str:
+    """Lowercase, accents off, punctuation as space: 'Belém do Pará' → 'belem do para'."""
+    text = unicodedata.normalize("NFKD", name)
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    return " ".join(re.sub(r"[^\w]+", " ", text).split())
+
+
+def display_name(normalized: dict[str, Any]) -> str:
+    """The attraction's name for the platform: TA's, fixed by Google's pt-BR one.
+
+    Google's name (``google_name``, Details in pt-BR) replaces TA's only when TA's carries a
+    generic English word Google's lacks, the two sharing a proper word ("Juscelino
+    Kubitschek Bridge" → "Ponte Juscelino Kubitschek"). Otherwise TA's name stays, with
+    the accents Google writes on the same words ("Igreja Santo Antonio" + "Paróquia Santo
+    Antônio" → "Igreja Santo Antônio"). A proper name in English ("Beach Park") stays:
+    Google calls it the same.
+    """
+    name: str = normalized.get("name") or ""
+    google = (normalized.get("google_name") or "").strip()
+    if not name or not google or google == name:
+        return name
+    if _ENGLISH_TERM.search(name) and not _ENGLISH_TERM.search(google):
+        words = {w for w in _fold(_ENGLISH_TERM.sub(" ", name)).split() if len(w) > 2}
+        if words & set(_fold(google).split()):
+            return google
+    accented = {_fold(w): w for w in re.findall(r"\w+", google) if not w.isascii()}
+
+    def restore(m: re.Match[str]) -> str:
+        word = m.group()
+        fixed = accented.get(_fold(word)) if word.isascii() else None
+        if not fixed:
+            return word
+        return fixed[0].upper() + fixed[1:] if word[0].isupper() else fixed.lower()
+
+    return re.sub(r"\w+", restore, name)
 
 
 def upsert_mar_snapshot(session: Session, rio_record: RioRecord) -> MarRecord:
@@ -312,6 +362,8 @@ def upsert_mar_snapshot(session: Session, rio_record: RioRecord) -> MarRecord:
     canonical: dict[str, Any] = {
         k: v for k, v in normalized.items() if k not in _NON_CANONICAL_KEYS
     }
+    if entity_type == "attraction" and canonical.get("name"):
+        canonical["name"] = display_name(normalized)
 
     # Build provenance (D-06) — full per-criterion breakdown + score_version
     provenance: dict[str, Any] = {
