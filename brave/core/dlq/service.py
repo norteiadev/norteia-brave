@@ -6,13 +6,15 @@ Called by both the DLQ router and the loadtest harness.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from brave.config.runtime import load_effective_config
 from brave.config.settings import ScoreConfig
+from brave.core.mar.service import RECENCIA_DISPENSADA_KEY, promote_to_mar
 from brave.core.models import MarRecord, RioRecord
-from brave.core.mar.service import promote_to_mar
 from brave.core.rio.routing import reprocess_record
 
 
@@ -20,6 +22,8 @@ def validate_and_promote_rio(
     session: Session,
     rio: RioRecord,
     config: ScoreConfig | None = None,
+    *,
+    waive_recency: bool = False,
 ) -> MarRecord | None:
     """Set validacao_humana=100 → re-score → promote_to_mar if routing=='mar'.
 
@@ -55,6 +59,9 @@ def validate_and_promote_rio(
     # Step 1: CRITICAL — reassign + flag_modified (Pitfall 3)
     normalized = dict(rio.normalized or {})
     normalized["validacao_humana_value"] = 100.0
+    if waive_recency and rio.entity_type == "attraction":
+        # A steward's single-record validation waives the recency rule for good (#188).
+        normalized[RECENCIA_DISPENSADA_KEY] = {"at": datetime.now(UTC).isoformat()}
     rio.normalized = normalized
     flag_modified(rio, "normalized")
     session.flush()

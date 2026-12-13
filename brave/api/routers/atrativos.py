@@ -133,6 +133,7 @@ def transition_atrativo(
         p = promote(
             db, rio, actor="steward", enqueue=enqueue,
             action="transition_mar", held_action="promote_held",
+            waive_recency=True,
         )
         if p.routing != "mar":
             # D1: the reliability/liveness gate held the record in the Rio — 409 with

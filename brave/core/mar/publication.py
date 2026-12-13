@@ -67,15 +67,17 @@ def promote(
     held_action: str | None = None,
     extra: dict[str, Any] | None = None,
     config: ScoreConfig | None = None,
+    waive_recency: bool = False,
 ) -> Promotion:
     """Human-validate ``rio`` into Mar (or record why it was held), audit, commit, enqueue.
 
+    ``waive_recency`` (a steward's single-record decision) waives the recency rule for good.
     ``action`` is audited when the record lands in Mar, ``held_action`` (default:
     ``action``) when it is held. A broker failure never escapes: the row stays pending
     and the outbox re-dispatches it.
     """
     before = {"routing": rio.routing, "score": float(rio.score or 0)}
-    mar = validate_and_promote_rio(session, rio, config)
+    mar = validate_and_promote_rio(session, rio, config, waive_recency=waive_recency)
     in_mar = mar is not None
     after: dict[str, Any] = {"routing": rio.routing, "score": float(rio.score or 0), **(extra or {})}
     if not in_mar:

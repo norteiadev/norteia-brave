@@ -40,21 +40,57 @@ _ESTABLISHED_MIN_REVIEWS = 20
 _ESTABLISHED_MAX_AGE_DAYS = 365
 
 
+# normalized key: a steward validated the atrativo past the recency rule (#188). Sticky: every
+# recency check (SignalAgent, route_by_score, this backstop) passes it from then on.
+RECENCIA_DISPENSADA_KEY = "recencia_dispensada"
+# A natural atrativo (beach, waterfall, cave...) does not close and is reviewed rarely: the
+# recency rule, written for business liveness, does not apply to it (#188). Matched on the TA
+# card category, any "•" segment: the parque/praia/... tipos plus the shapes tipo_from_category
+# files elsewhere or as "outros". A water/theme park maps to no tipo, so it stays in the rule.
+_NATURAL_TIPOS = frozenset({"praia", "cachoeira", "trilha", "mirante", "parque"})
+_NATURAL_TERMS = (
+    "caverna",
+    "gruta",
+    "cave",
+    "ilha",
+    "island",
+    "montanha",
+    "mountain",
+    "geolog",
+    "massas de agua",
+    "lago",
+    "lake",
+    "dunas",
+)
+
+
+def _natural_attraction(category: Any) -> bool:
+    for segment in str(category or "").split("•"):
+        if tipo_from_category(segment) in _NATURAL_TIPOS or any(
+            term in _fold(segment) for term in _NATURAL_TERMS
+        ):
+            return True
+    return False
+
+
 def _attraction_review_recent(
     normalized: dict[str, Any],
     *,
     now: datetime | None = None,
     max_age_days: int = _REVIEW_MAX_AGE_DAYS,
 ) -> bool:
-    """Return True iff normalized carries a most-recent review within max_age_days —
-    or within _ESTABLISHED_MAX_AGE_DAYS when normalized["review_count"] reaches
-    _ESTABLISHED_MIN_REVIEWS.
+    """Return True iff the recency rule lets the atrativo through: a natural atrativo or a
+    steward waiver (RECENCIA_DISPENSADA_KEY) always; otherwise a most-recent review within
+    max_age_days — or within _ESTABLISHED_MAX_AGE_DAYS when normalized["review_count"]
+    reaches _ESTABLISHED_MIN_REVIEWS.
 
     Reads normalized["most_recent_review_at"] (ISO-8601 str, written by the TA ingest,
     SignalAgent and PlacesEnrichmentAgent). Also the SignalAgent's no-recent-reviews gate.
     Missing / None / unparseable → False (route to DLQ). Deterministic + offline:
     'now' is injectable so the 90-day boundary is pinnable in tests.
     """
+    if normalized.get(RECENCIA_DISPENSADA_KEY) or _natural_attraction(normalized.get("category")):
+        return True
     raw = normalized.get("most_recent_review_at")
     if not raw or not isinstance(raw, str):
         return False
