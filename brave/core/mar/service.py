@@ -314,6 +314,7 @@ _NON_CANONICAL_KEYS = frozenset(
         "validacao_humana_value",
         "most_recent_review_at",
         "review_count",
+        RECENCIA_DISPENSADA_KEY,
         "contact",
         "window_open",
         "last_inbound_at",

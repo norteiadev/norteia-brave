@@ -352,6 +352,7 @@ def test_steward_waiver_promotes_a_stale_non_natural_attraction_and_sticks() -> 
 
     assert mar is not None and rio.routing == "mar"
     assert rio.normalized[ms.RECENCIA_DISPENSADA_KEY]
+    assert ms.RECENCIA_DISPENSADA_KEY not in mar.canonical  # internal mark, never pushed
 
     # A later sweep / re-score keeps it in Mar: the waiver is on the record.
     with patch.object(routing, "record_event"):
