@@ -71,7 +71,8 @@ def promote(
 ) -> Promotion:
     """Human-validate ``rio`` into Mar (or record why it was held), audit, commit, enqueue.
 
-    ``waive_recency`` (a steward's single-record decision) waives the recency rule for good.
+    ``waive_recency`` (a steward's single-record decision) waives the recency rule for good
+    and accepts the atrativo's current name (AJ-17 name review).
     ``action`` is audited when the record lands in Mar, ``held_action`` (default:
     ``action``) when it is held. A broker failure never escapes: the row stays pending
     and the outbox re-dispatches it.

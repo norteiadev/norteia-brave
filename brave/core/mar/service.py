@@ -16,6 +16,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from brave.core.models import MarRecord, RioRecord
@@ -43,6 +44,12 @@ _ESTABLISHED_MAX_AGE_DAYS = 365
 # normalized key: a steward validated the atrativo past the recency rule (#188). Sticky: every
 # recency check (SignalAgent, route_by_score, this backstop) passes it from then on.
 RECENCIA_DISPENSADA_KEY = "recencia_dispensada"
+# normalized key: the ``name`` a human accepted as is, English term and all ("Beach Park").
+# Compared with ``name``, so it stops counting once the name changes — and keeps counting when
+# Google later only adds accents to it.
+NOME_ACEITO_KEY = "nome_aceito"
+# DLQ reason of an atrativo held for name review. Not sticky: every re-score decides again.
+NOME_EM_INGLES_REASON = "nome_em_ingles"
 # A natural atrativo (beach, waterfall, cave...) does not close and is reviewed rarely: the
 # recency rule, written for business liveness, does not apply to it (#188). Matched on the TA
 # card category, any "•" segment: the parque/praia/... tipos plus the shapes tipo_from_category
@@ -332,6 +339,7 @@ _NON_CANONICAL_KEYS = frozenset(
         "categoria_liberada",
         "municipio_steward",
         "google_name",
+        NOME_ACEITO_KEY,
     }
 )
 
@@ -345,6 +353,11 @@ _ENGLISH_TERM = re.compile(
     r"of|the)\b",
     re.IGNORECASE,
 )
+
+
+# In Portuguese "cave" is a wine cellar and opens the name ("Cave Geisse"); the English word
+# closes it ("Lapa Doce Cave"). Only the name review ignores it: Google still replaces it.
+_LEADING_CAVE = re.compile(r"^\W*cave\b", re.IGNORECASE)
 
 
 def _fold(name: str) -> str:
@@ -382,6 +395,22 @@ def display_name(normalized: dict[str, Any]) -> str:
         return fixed[0].upper() + fixed[1:] if word[0].isupper() else fixed.lower()
 
     return re.sub(r"\w+", restore, name)
+
+
+def english_name_pending(normalized: dict[str, Any]) -> bool:
+    """True when the name that would publish still has an English term nobody accepted (AJ-17)."""
+    name = _LEADING_CAVE.sub("", display_name(normalized))
+    return bool(_ENGLISH_TERM.search(name)) and (
+        normalized.get(NOME_ACEITO_KEY) != normalized.get("name")
+    )
+
+
+def has_active_mar(session: Session, rio_id: uuid.UUID) -> bool:
+    """True when the record has an active (not superseded) Mar row: it has reached Mar."""
+    stmt = select(MarRecord.id).where(
+        MarRecord.rio_id == rio_id, MarRecord.superseded_by_id.is_(None)
+    )
+    return session.scalar(stmt) is not None
 
 
 def upsert_mar_snapshot(session: Session, rio_record: RioRecord) -> MarRecord:

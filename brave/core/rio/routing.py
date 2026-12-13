@@ -11,12 +11,18 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from brave.config.settings import ScoreConfig
-from brave.core.models import MarRecord, NascenteRecord, RioRecord
+from brave.core.mar.service import (
+    NOME_EM_INGLES_REASON,
+    _attraction_review_recent,
+    display_name,
+    english_name_pending,
+    has_active_mar,
+)
+from brave.core.models import NascenteRecord, RioRecord
 from brave.core.repositories import SqlAlchemyRioRepository
 from brave.core.rio.dedup import compute_embedding, find_duplicate
 from brave.core.rio.label import label_entity
@@ -96,6 +102,10 @@ def route_by_score(
     business_status); ``override_verdicts`` is the explicit human decision (validate /
     promote) and drops them all.
 
+    Name review (AJ-17): an atrativo that would reach Mar under a name with an English term
+    is held as ``nome_em_ingles``, override_verdicts included (bulk promotion must not publish
+    it). It is not sticky: a Google name or NOME_ACEITO_KEY releases it on the next re-score.
+
     Note: session is accepted for future SELECT FOR UPDATE locking on state
     transitions (production use); unit tests pass None.
 
@@ -144,18 +154,45 @@ def route_by_score(
     else:
         rio_record.dlq_reason = None
 
-    if override_verdicts:
-        return rio_record
-    if prev_routing == "descarte":
-        rio_record.routing, rio_record.dlq_reason = "descarte", prev_reason
-    elif prev_reason in STICKY_DLQ_REASONS and prev_reason not in redecided:
-        if prev_reason == "no_recent_reviews":
-            from brave.core.mar.service import _attraction_review_recent  # noqa: PLC0415
-
-            if _attraction_review_recent(normalized):
-                return rio_record
-        rio_record.routing, rio_record.dlq_reason = "dlq", prev_reason
+    if not override_verdicts:
+        if prev_routing == "descarte":
+            rio_record.routing, rio_record.dlq_reason = "descarte", prev_reason
+        elif (
+            prev_reason in STICKY_DLQ_REASONS
+            and prev_reason not in redecided
+            and not (prev_reason == "no_recent_reviews" and _attraction_review_recent(normalized))
+        ):
+            rio_record.routing, rio_record.dlq_reason = "dlq", prev_reason
+    if (
+        rio_record.routing == "mar"
+        and rio_record.entity_type == "attraction"
+        and english_name_pending(normalized)
+    ):
+        rio_record.routing, rio_record.dlq_reason = "dlq", NOME_EM_INGLES_REASON
+        if session is not None and prev_reason != NOME_EM_INGLES_REASON:
+            _log_name_review(session, rio_record, normalized)
     return rio_record
+
+
+def _log_name_review(session: Session, rio: RioRecord, normalized: dict[str, Any]) -> None:
+    """Log-tab entry for a record the name review just held."""
+    canonical_key = rio.canonical_key or ""
+    record_event(
+        session,
+        source=canonical_key.split(":", 1)[0] or "unknown",
+        source_ref=canonical_key,
+        stage="routed",
+        status="fail",
+        message=(
+            f"Nome com termo em inglês: “{display_name(normalized)}”. "
+            "Corrija o nome ou aceite como está."
+        ),
+        entity_type=rio.entity_type,
+        uf=rio.uf,
+        nascente_id=rio.nascente_id,
+        rio_id=rio.id,
+        data={"routing": "dlq", "dlq_reason": NOME_EM_INGLES_REASON, "score": float(rio.score)},
+    )
 
 
 def _build_normalized(nascente: NascenteRecord) -> dict[str, Any]:
@@ -520,6 +557,8 @@ def process_nascente_record(
         rio_id=rio.id,
         data={"score": _score, "score_version": rio.score_version},
     )
+    if rio.dlq_reason == NOME_EM_INGLES_REASON:
+        return rio  # the name gate already logged this record's "routed" event
     record_event(
         session,
         source=nascente.source,
@@ -582,14 +621,8 @@ def reprocess_record(
         raise ValueError(f"RioRecord {rio_id} not found")
 
     route_by_score(session, rio, config, override_verdicts=override_verdicts)
-    if rio.routing == "mar" and not override_verdicts:
-        active_mar = session.scalar(
-            select(MarRecord.id).where(
-                MarRecord.rio_id == rio.id, MarRecord.superseded_by_id.is_(None)
-            )
-        )
-        if active_mar is None:
-            rio.routing, rio.dlq_reason = "dlq", "awaiting_promotion"
+    if rio.routing == "mar" and not override_verdicts and not has_active_mar(session, rio.id):
+        rio.routing, rio.dlq_reason = "dlq", "awaiting_promotion"
     session.flush()
 
     return rio

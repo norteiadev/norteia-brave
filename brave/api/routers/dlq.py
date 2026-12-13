@@ -6,6 +6,7 @@ PATCH /api/v1/dlq/{rio_id}/descarte       — steward reject
 PATCH /api/v1/dlq/{rio_id}/validate       — steward validate: set validacao_humana=100 → re-score → Mar + push (D-07)
 PATCH /api/v1/dlq/{rio_id}/aceitar-place  — steward accepts a business-typed Google match as the place
 PATCH /api/v1/dlq/{rio_id}/liberar-google — steward drops a review verdict (Google homonym, unconfirmed category)
+PATCH /api/v1/dlq/{rio_id}/aceitar-nome   — steward accepts an English-termed name as is (nome_em_ingles)
 POST  /api/v1/dlq/validate-batch          — batch validate all DLQ records for a UF (D-08)
 POST  /api/v1/dlq/whatsapp-batch          — manual DLQ→WhatsApp move for atrativos (Phase F)
 """
@@ -32,6 +33,7 @@ from brave.config.runtime import load_effective_config
 from brave.config.settings import StewardConfig
 from brave.core.atrativos.state_machine import advance_sub_state
 from brave.core.mar.publication import promote
+from brave.core.mar.service import NOME_ACEITO_KEY, NOME_EM_INGLES_REASON, has_active_mar
 from brave.core.models import AuditLog, RioRecord
 from brave.core.repositories import SqlAlchemyDlqRepository
 from brave.core.rio.persist import persist_normalized
@@ -390,6 +392,65 @@ def release_google_dlq_record(
     )
     db.commit()
     return {"status": "ok", "rio_id": str(rio_id), **after_state}
+
+
+@router.patch(
+    "/api/v1/dlq/{rio_id}/aceitar-nome",
+    status_code=200,
+    dependencies=[Depends(require_steward_or_bearer)],
+)
+def accept_name_dlq_record(
+    rio_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    enqueue: Callable[[str], Any] = Depends(get_publish_enqueue),
+) -> dict:
+    """Steward accepts the name of a record held as nome_em_ingles ("Beach Park") (AJ-17).
+
+    The acceptance is stored for that exact name and the record is re-scored. ``in_mar`` says
+    it has an active Mar row; only then, and back on routing "mar", is its publish enqueued
+    (a record that never reached Mar enters by the normal promotion).
+
+    422 when the record is not in DLQ on nome_em_ingles.
+    """
+    rio = db.get(RioRecord, rio_id, with_for_update=True)
+    if rio is None:
+        raise HTTPException(status_code=404, detail="RioRecord not found")
+    if rio.routing != "dlq" or rio.dlq_reason != NOME_EM_INGLES_REASON:
+        raise HTTPException(status_code=422, detail="not_in_name_review")
+
+    before_state = {"routing": rio.routing, "dlq_reason": rio.dlq_reason}
+    normalized = dict(rio.normalized or {})
+    name = normalized.get("name")
+    persist_normalized(db, rio, normalized, {**normalized, NOME_ACEITO_KEY: name})
+    route_by_score(db, rio, load_effective_config(db).score)
+    after_state = {"routing": rio.routing, "dlq_reason": rio.dlq_reason}
+    write_audit(
+        session=db,
+        action="dlq_name_accepted",
+        entity_type=rio.entity_type,
+        record_id=rio.id,
+        before_state=before_state,
+        after_state={**after_state, NOME_ACEITO_KEY: name},
+        actor="steward",
+    )
+    in_mar = has_active_mar(db, rio.id)
+    publish = in_mar and after_state["routing"] == "mar"
+    db.commit()
+
+    push_queued = False
+    if publish:
+        try:
+            enqueue(str(rio_id))
+            push_queued = True
+        except Exception as exc:  # noqa: BLE001 — broker down: the outbox recovers it
+            logger.error("publish_enqueue_failed", rio_id=str(rio_id), error=str(exc))
+    return {
+        "status": "ok",
+        "rio_id": str(rio_id),
+        **after_state,
+        "in_mar": in_mar,
+        "push_queued": push_queued,
+    }
 
 
 @router.post(

@@ -12,6 +12,7 @@
  *   PATCH /api/v1/dlq/{rio_id}/validate                 — validar e publicar
  *   PATCH /api/v1/dlq/{rio_id}/descarte                 — rejeitar → descarte
  *   PATCH /api/v1/dlq/{rio_id}/reprocess                — reprocessar
+ *   PATCH /api/v1/dlq/{rio_id}/aceitar-nome             — aceitar nome em inglês como está
  *   POST  /api/v1/dlq/validate-batch?uf&entity_type&limit — validar lote por estado
  */
 
@@ -114,6 +115,20 @@ export function descarteDlqRecord(rioId: string): Promise<MutationResult> {
 
 export function reprocessDlqRecord(rioId: string): Promise<MutationResult> {
   return apiFetch<MutationResult>(`api/v1/dlq/${rioId}/reprocess`, {
+    method: "PATCH",
+  });
+}
+
+export interface AcceptNameResult extends MutationResult {
+  /** Set when the accepted record still stays in the DLQ (score gate). */
+  dlq_reason: string | null;
+  /** The record has an active Mar row (only then is a publish real). */
+  in_mar: boolean;
+  push_queued: boolean;
+}
+
+export function acceptNameDlqRecord(rioId: string): Promise<AcceptNameResult> {
+  return apiFetch<AcceptNameResult>(`api/v1/dlq/${rioId}/aceitar-nome`, {
     method: "PATCH",
   });
 }

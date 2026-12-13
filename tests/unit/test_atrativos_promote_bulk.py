@@ -123,6 +123,37 @@ def test_bucket_never_bulk_promotes_a_deliberate_verdict(reason):
     assert excluded["verdict"] == 1
 
 
+@pytest.mark.parametrize(
+    ("reason", "name"),
+    [
+        ("nome_em_ingles", "Farofa Waterfall"),
+        # Not parked yet, but the gate would hold it.
+        ("score=60.00 below threshold_mar=70.0", "Farofa Waterfall"),
+        # Parked and not re-scored since: still the steward's queue.
+        ("nome_em_ingles", "Cachoeira da Farofa"),
+    ],
+)
+def test_bucket_never_bulk_promotes_a_name_under_review(reason, name):
+    """AJ-17: the name gate would hold it anyway, and it must not eat a `limit` slot."""
+    row = _atr(score=95.0, name=name)
+    row.dlq_reason = reason
+
+    candidates, excluded = _bucket_promote_bulk_candidates([row], 65.0, True)
+
+    assert candidates == []
+    assert excluded["verdict"] == 1
+
+
+def test_bucket_keeps_an_english_name_that_was_accepted_or_fixed_by_google():
+    accepted = _atr(name="Beach Park", nome_aceito="Beach Park")
+    fixed = _atr(name="Juscelino Kubitschek Bridge", google_name="Ponte Juscelino Kubitschek")
+
+    candidates, excluded = _bucket_promote_bulk_candidates([accepted, fixed], 65.0, True)
+
+    assert candidates == [accepted, fixed]
+    assert excluded["verdict"] == 0
+
+
 def test_bucket_skips_a_place_already_in_mar_or_taken_by_a_higher_score():
     """Duplicate TA cards of one Google place: only the best-scored reaches Mar, once."""
     in_mar = _atr(score=90.0, google_place_id="ChIJarcos")

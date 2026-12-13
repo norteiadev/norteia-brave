@@ -14,6 +14,7 @@ from brave.core.mar.service import display_name
         ("Archdiocese Of Belem do Para", "Arquidiocese de Belém", "Arquidiocese de Belém"),
         # Same name, TA lost the accents.
         ("Aguas de Sao Pedro", "Águas de São Pedro", "Águas de São Pedro"),
+        ("Lapa Doce Cave", "Gruta da Lapa Doce", "Gruta da Lapa Doce"),
         # A proper name in English stays: Google calls it the same.
         ("Beach Park", "Beach Park", "Beach Park"),
         # Google names another thing (no shared proper word): TA's stays.

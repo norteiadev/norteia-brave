@@ -141,6 +141,12 @@ const REASONS: Record<string, ReasonInfo> = {
     next: `Liberar como atrativo em ${GATE}, ou descartar.`,
     tone: "warn",
   },
+  nome_em_ingles: {
+    label: "Nome em inglês",
+    why: "O nome tem termo genérico em inglês (ex.: “Waterfall”, “Beach”) e o Google não trouxe o nome em português.",
+    next: "Corrigir o nome na edição do atrativo, ou “Aceitar nome” se for nome próprio.",
+    tone: "warn",
+  },
   nao_atrativo: {
     label: "Não é atrativo",
     why: "O Google Places identificou um negócio, não um lugar para visitar.",
@@ -154,6 +160,26 @@ const REASONS: Record<string, ReasonInfo> = {
     tone: "bad",
   },
 };
+
+/**
+ * Toast after "Aceitar nome". The score gate can still hold the record, and one
+ * that never had a Mar row is not published until a promotion.
+ */
+export function acceptNameMessage({
+  routing,
+  in_mar,
+  push_queued,
+}: {
+  routing?: string;
+  in_mar: boolean;
+  push_queued: boolean;
+}): string {
+  if (routing === "dlq") return "Nome aceito; o registro segue na DLQ por score.";
+  if (!in_mar) return "Nome aceito; o registro aguarda a promoção para o Mar.";
+  return push_queued
+    ? "Nome aceito; publicação enfileirada."
+    : "Nome aceito; a publicação sai na próxima rodada do outbox.";
+}
 
 // The score gate writes free text with the score embedded (routing.py).
 const SCORE_GATE = /^score=([\d.]+) below threshold_mar=([\d.]+)$/;

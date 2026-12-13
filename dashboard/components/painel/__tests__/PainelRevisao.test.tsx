@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { PainelRevisao } from "@/components/painel/PainelRevisao";
 import {
+  dlqAcceptNameSuccess,
   dlqListEmpty,
   dlqListSuccess,
   dlqValidateSuccess,
@@ -90,6 +91,28 @@ describe("PainelRevisao", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("offers Aceitar nome only on nome_em_ingles rows and PATCHes that record", async () => {
+    const held = { ...sampleListItems[1], dlq_reason: "nome_em_ingles" };
+    server.use(dlqListSuccess([sampleListItems[0], held]), gateListSuccess(), dlqAcceptNameSuccess());
+
+    const { findAllByTestId } = renderWithClient(<PainelRevisao />);
+
+    const buttons = await findAllByTestId("revisao-dlq-aceitar-nome");
+    expect(buttons).toHaveLength(1);
+    const listLoads = () => requests.filter((r) => r.method === "GET" && /\/v1\/dlq\?/.test(r.url)).length;
+    const before = listLoads();
+    fireEvent.click(buttons[0]);
+
+    await waitFor(() =>
+      expect(
+        requests.some(
+          (r) => r.method === "PATCH" && r.url.endsWith(`/api/api/v1/dlq/${held.id}/aceitar-nome`),
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(listLoads()).toBeGreaterThan(before));
   });
 
   it("renders both empty states when the queues are empty", async () => {

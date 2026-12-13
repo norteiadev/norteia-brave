@@ -1787,8 +1787,7 @@ async def _refresh_one(session: Session, rio_id: uuid.UUID, run: Any) -> int:
     """refresh_places' per-record step: ``await run(rio)`` under FOR UPDATE, then commit and
     re-publish a Mar record. 1 when refreshed; a balance wall / cost cap stops the run, any
     other failure skips the record."""
-    from brave.core.mar.service import promote_to_mar  # noqa: PLC0415
-    from brave.core.models import MarRecord  # noqa: PLC0415
+    from brave.core.mar.service import has_active_mar, promote_to_mar  # noqa: PLC0415
     from brave.shared.exceptions import CostGuardError, ProviderBalanceError  # noqa: PLC0415
 
     refreshed = 0
@@ -1797,11 +1796,7 @@ async def _refresh_one(session: Session, rio_id: uuid.UUID, run: Any) -> int:
         if rio is None:
             return 0
         await run(rio)
-        in_mar = session.scalar(
-            select(MarRecord.id).where(
-                MarRecord.rio_id == rio_id, MarRecord.superseded_by_id.is_(None)
-            )
-        )
+        in_mar = has_active_mar(session, rio_id)
         republish = bool(in_mar and rio.routing == "mar" and promote_to_mar(session, rio))
         session.commit()
         refreshed = 1

@@ -38,7 +38,11 @@ from brave.api.deps import (
 from brave.api.routers.cms import _ROUTING_TO_COLUMN, TransitionBody
 from brave.config.runtime import load_effective_config
 from brave.core.mar.publication import promote
-from brave.core.mar.service import _attraction_review_recent
+from brave.core.mar.service import (
+    NOME_EM_INGLES_REASON,
+    _attraction_review_recent,
+    english_name_pending,
+)
 from brave.core.models import MarRecord, RioRecord
 from brave.core.rio.normalize import name_key
 from brave.core.rio.routing import STICKY_DLQ_REASONS
@@ -250,7 +254,9 @@ def _bucket_promote_bulk_candidates(
     and push it — those need the steward's per-card call. A row whose google_place_id is
     already in Mar (or taken by a higher-scored candidate — rows come score-desc) is a
     duplicate TA card of the same place and stays out; so is one whose name_key is taken
-    in the same município (a twin card with another place_id, or none).
+    in the same município (a twin card with another place_id, or none). A name held, or due
+    to be held, for review (AJ-17) counts as a verdict: the gate would only park it again,
+    after it had taken a ``limit`` slot.
     """
     taken = set(taken_place_ids or ())
     taken_names: set[tuple[str | None, str]] = set(taken_name_keys or ())
@@ -259,7 +265,11 @@ def _bucket_promote_bulk_candidates(
     for rio in rows:
         normalized = rio.normalized or {}
         key = (rio.municipio_id, name_key(normalized.get("name")))
-        if rio.dlq_reason in _BULK_EXCLUDED_REASONS:
+        if (
+            rio.dlq_reason in _BULK_EXCLUDED_REASONS
+            or rio.dlq_reason == NOME_EM_INGLES_REASON
+            or english_name_pending(normalized)
+        ):
             excluded["verdict"] += 1
         elif float(rio.score or 0.0) < min_score:
             excluded["below_score"] += 1

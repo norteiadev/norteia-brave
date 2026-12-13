@@ -38,6 +38,7 @@ from brave.api.deps import (
 from brave.api.routers.workers import _scrub_event_data, _scrub_event_text
 from brave.config.runtime import load_effective_config
 from brave.core.mar.publication import promote
+from brave.core.mar.service import NOME_ACEITO_KEY, NOME_EM_INGLES_REASON, has_active_mar
 from brave.core.models import (
     AuditLog,
     MarRecord,
@@ -47,7 +48,7 @@ from brave.core.models import (
     RioRecord,
     mask_phone,
 )
-from brave.core.rio.routing import DISTRITO_KEYS, MUNICIPIO_STEWARD_KEY
+from brave.core.rio.routing import DISTRITO_KEYS, MUNICIPIO_STEWARD_KEY, route_by_score
 from brave.domains.places.signal_agent import (
     TEMPORARILY_CLOSED,
     TEMPORARILY_CLOSED_REASON,
@@ -986,10 +987,12 @@ def edit_atrativo(
     (see _municipio_correction; 422 for an unknown code or another UF).
 
     A record in Mar is marked pending and its publish enqueued, so norteia-api follows.
+    A new atrativo name is the steward's decision: it is stored as accepted (AJ-17 name
+    review), and re-routes a record held as nome_em_ingles.
 
     Uses flag_modified to ensure SQLAlchemy detects the JSON mutation (Pitfall 3).
 
-    Returns 200 OK with push_queued.
+    Returns 200 OK with push_queued, true only for a record with an active Mar row.
     """
     rio = db.get(RioRecord, rio_id)
     if rio is None:
@@ -1024,8 +1027,18 @@ def edit_atrativo(
         rio.municipio_id = code
     normalized.update(sanitized_fields)
     normalized.update(correction)
+    renamed = rio.entity_type == "attraction" and normalized.get("name") != (
+        rio.normalized or {}
+    ).get("name")
+    decided: dict[str, Any] = {}
+    if renamed:
+        normalized[NOME_ACEITO_KEY] = decided[NOME_ACEITO_KEY] = normalized.get("name")
     rio.normalized = normalized
     flag_modified(rio, "normalized")
+
+    if renamed and (rio.routing, rio.dlq_reason) == ("dlq", NOME_EM_INGLES_REASON):
+        route_by_score(db, rio, load_effective_config(db).score)
+        decided.update(routing=rio.routing, dlq_reason=rio.dlq_reason)
 
     write_audit(
         session=db,
@@ -1033,16 +1046,17 @@ def edit_atrativo(
         entity_type=rio.entity_type,
         record_id=rio.id,
         before_state=before_state,
-        after_state={"edited_keys": list(sanitized_fields.keys()), **correction},
+        after_state={"edited_keys": list(sanitized_fields.keys()), **correction, **decided},
         actor="steward",
     )
-    in_mar = rio.routing == "mar"
-    if in_mar:
+    if rio.routing == "mar":
         rio.processed_at = datetime.now(UTC)  # sync._needs_sync: pending if the enqueue is lost
+    in_mar = has_active_mar(db, rio.id)
+    publish = in_mar and rio.routing == "mar"
     db.commit()
 
     push_queued = False
-    if in_mar:
+    if publish:
         try:
             enqueue(str(rio_id))
             push_queued = True
