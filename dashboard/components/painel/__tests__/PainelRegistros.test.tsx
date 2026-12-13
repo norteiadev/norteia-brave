@@ -626,14 +626,32 @@ describe("Registros — single actions with undo", () => {
     await expireWindow();
 
     await waitFor(() => expect(count("PATCH /dlq/rio-1/aceitar-nome")).toBe(1));
-    expect(await ui.findByText("Nome aceito; o registro saiu da DLQ.")).toBeInTheDocument();
+    expect(await ui.findByText("Nome aceito; publicação enfileirada.")).toBeInTheDocument();
     await waitFor(() => expect(count("GET /atrativos/rio-1")).toBeGreaterThan(loads));
+  });
+
+  it("Aceitar nome on a record with no Mar row says it still waits for promotion", async () => {
+    server.use(
+      atrativoDetailSuccess({ ...DETAIL, dlq_reason: "nome_em_ingles" }),
+      dlqAcceptNameSuccess({ routing: "mar", dlq_reason: null, in_mar: false }),
+    );
+    const ui = mount();
+    const detail = await openMercado(ui);
+    await detail.findByTestId("registros-motivo");
+
+    fakeTimers();
+    fireEvent.click(detail.getByRole("button", { name: "Aceitar nome" }));
+    await expireWindow();
+
+    expect(
+      await ui.findByText("Nome aceito; o registro aguarda a promoção para o Mar."),
+    ).toBeInTheDocument();
   });
 
   it("Aceitar nome says when the score still keeps the record in the DLQ", async () => {
     server.use(
       atrativoDetailSuccess({ ...DETAIL, dlq_reason: "nome_em_ingles" }),
-      dlqAcceptNameSuccess({ routing: "dlq", dlq_reason: "score=61.00 below threshold_mar=70" }),
+      dlqAcceptNameSuccess({ routing: "dlq", dlq_reason: "score=61.00 below threshold_mar=70", in_mar: false }),
     );
     const ui = mount();
     const detail = await openMercado(ui);

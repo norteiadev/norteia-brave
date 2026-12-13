@@ -122,6 +122,8 @@ export function reprocessDlqRecord(rioId: string): Promise<MutationResult> {
 export interface AcceptNameResult extends MutationResult {
   /** Set when the accepted record still stays in the DLQ (score gate). */
   dlq_reason: string | null;
+  /** The record has an active Mar row (only then is a publish real). */
+  in_mar: boolean;
   push_queued: boolean;
 }
 
