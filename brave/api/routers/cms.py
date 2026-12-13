@@ -38,6 +38,7 @@ from brave.api.deps import (
 from brave.api.routers.workers import _scrub_event_data, _scrub_event_text
 from brave.config.runtime import load_effective_config
 from brave.core.mar.publication import promote
+from brave.core.mar.service import NOME_EM_INGLES_REASON
 from brave.core.models import (
     AuditLog,
     MarRecord,
@@ -47,7 +48,7 @@ from brave.core.models import (
     RioRecord,
     mask_phone,
 )
-from brave.core.rio.routing import DISTRITO_KEYS, MUNICIPIO_STEWARD_KEY
+from brave.core.rio.routing import DISTRITO_KEYS, MUNICIPIO_STEWARD_KEY, route_by_score
 from brave.domains.places.signal_agent import (
     TEMPORARILY_CLOSED,
     TEMPORARILY_CLOSED_REASON,
@@ -986,6 +987,7 @@ def edit_atrativo(
     (see _municipio_correction; 422 for an unknown code or another UF).
 
     A record in Mar is marked pending and its publish enqueued, so norteia-api follows.
+    A new name on a record held as nome_em_ingles re-routes it (AJ-17).
 
     Uses flag_modified to ensure SQLAlchemy detects the JSON mutation (Pitfall 3).
 
@@ -1024,8 +1026,14 @@ def edit_atrativo(
         rio.municipio_id = code
     normalized.update(sanitized_fields)
     normalized.update(correction)
+    renamed = normalized.get("name") != (rio.normalized or {}).get("name")
     rio.normalized = normalized
     flag_modified(rio, "normalized")
+
+    rerouted: dict[str, Any] = {}
+    if renamed and (rio.routing, rio.dlq_reason) == ("dlq", NOME_EM_INGLES_REASON):
+        route_by_score(db, rio, load_effective_config(db).score)
+        rerouted = {"routing": rio.routing, "dlq_reason": rio.dlq_reason}
 
     write_audit(
         session=db,
@@ -1033,7 +1041,7 @@ def edit_atrativo(
         entity_type=rio.entity_type,
         record_id=rio.id,
         before_state=before_state,
-        after_state={"edited_keys": list(sanitized_fields.keys()), **correction},
+        after_state={"edited_keys": list(sanitized_fields.keys()), **correction, **rerouted},
         actor="steward",
     )
     in_mar = rio.routing == "mar"

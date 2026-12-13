@@ -1011,6 +1011,42 @@ def test_edit_without_municipio_only_merges_fields(client, db_session: Session, 
     assert rio.municipio_id is None and rio.processed_at is None
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("new_name", "routing", "reason"),
+    [
+        ("Cachoeira da Farofa", "mar", None),
+        ("Farofa Falls", "dlq", "nome_em_ingles"),
+    ],
+)
+def test_edit_name_re_routes_a_record_held_for_name_review(
+    client, db_session: Session, unlock_editing, enqueued, new_name, routing, reason
+):
+    rio = _make_atrativo(
+        db_session,
+        uf=_UF,
+        routing="dlq",
+        sub_state=None,
+        normalized={
+            "name": "Farofa Waterfall",
+            "origem_value": 100.0,
+            "completude_value": 100.0,
+            "corroboracao_value": 100.0,
+            "atualidade_value": 100.0,
+        },
+    )
+    rio.dlq_reason = "nome_em_ingles"
+    db_session.commit()
+
+    r = _edit(client, rio, name=new_name)
+
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    assert (rio.routing, rio.dlq_reason) == (routing, reason)
+    assert r.json()["push_queued"] is (routing == "mar")
+    assert enqueued == ([str(rio.id)] if routing == "mar" else [])
+
+
 # ===========================================================================
 # NASCENTE — read-only board cards (GET /api/v1/nascente)
 # ===========================================================================
