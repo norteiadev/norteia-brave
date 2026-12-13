@@ -230,6 +230,9 @@ def validate_dlq_record(
 ) -> dict:
     """Steward validates a DLQ record: validacao_humana=100 → re-score → Mar + publish (D-07).
 
+    The validation waives the recency rule on the record for good (#188); the batch
+    validate below does not, so a UF-wide click never publishes stale places en masse.
+
     promote() audits (dlq_validated), commits, then enqueues brave.publish_mar. A broker
     outage never fails the request: push_queued=False and the row stays pending.
 
@@ -239,7 +242,7 @@ def validate_dlq_record(
     if rio is None:
         raise HTTPException(status_code=404, detail="RioRecord not found")
 
-    p = promote(db, rio, actor="steward", enqueue=enqueue)
+    p = promote(db, rio, actor="steward", enqueue=enqueue, waive_recency=True)
     return {
         "status": "accepted",
         "rio_id": str(rio_id),

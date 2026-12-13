@@ -282,3 +282,79 @@ def test_ta_attraction_without_review_date_still_dlqs() -> None:
     assert mar is None
     assert rio.routing == "dlq"
     assert rio.dlq_reason == "no_recent_reviews"
+
+
+# ---------------------------------------------------------------------------
+# #188: a natural atrativo is out of the backstop; a steward validation waives it (sticky)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "Praias",
+        "Cachoeiras",
+        "Cavernas e grutas",
+        "Natureza e vida selvagem",
+        "Trilhas para caminhada • Cachoeiras",
+        "Mirantes",
+        "Parques nacionais",
+        "Ilhas",
+        "Formações geológicas",
+        "Massas de água",
+        "Montanhas",
+    ],
+)
+def test_natural_attraction_skips_the_recency_rule(category) -> None:
+    norm = {
+        "category": category,
+        "most_recent_review_at": (_NOW - timedelta(days=400)).isoformat(),
+    }
+    assert _attraction_review_recent(norm, now=_NOW) is True
+    assert _attraction_review_recent({"category": category}, now=_NOW) is True
+
+
+@pytest.mark.parametrize(
+    "category",
+    ["Igrejas e catedrais", "Parques aquáticos", "Parques de diversões e temáticos", None],
+)
+def test_non_natural_attraction_keeps_the_recency_rule(category) -> None:
+    norm = {
+        "category": category,
+        "most_recent_review_at": (_NOW - timedelta(days=400)).isoformat(),
+    }
+    assert _attraction_review_recent(norm, now=_NOW) is False
+
+
+def test_beach_with_a_400_day_old_review_is_promoted() -> None:
+    old = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+    rio = _rio_from_nascente(_ta_payload(category="Praias", most_recent_review_at=old))
+
+    mar = _steward_promote(rio)
+
+    assert mar is not None and rio.routing == "mar"
+
+
+def test_steward_waiver_promotes_a_stale_non_natural_attraction_and_sticks() -> None:
+    import brave.core.rio.routing as routing
+    from brave.config.settings import ScoreConfig
+    from brave.core.dlq.service import validate_and_promote_rio
+
+    old = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+    rio = _rio_from_nascente(_ta_payload(category="Igrejas e catedrais", most_recent_review_at=old))
+    assert _steward_promote(rio) is None and rio.dlq_reason == "no_recent_reviews"
+
+    session = MagicMock()
+    session.get.return_value = rio
+    with patch.object(routing, "record_event"), patch.object(ms, "_mar_repo") as mar_repo:
+        mar_repo.get_active_by_source_ref.return_value = None
+        mar = validate_and_promote_rio(session, rio, ScoreConfig(), waive_recency=True)
+
+    assert mar is not None and rio.routing == "mar"
+    assert rio.normalized[ms.RECENCIA_DISPENSADA_KEY]
+    assert ms.RECENCIA_DISPENSADA_KEY not in mar.canonical  # internal mark, never pushed
+
+    # A later sweep / re-score keeps it in Mar: the waiver is on the record.
+    with patch.object(routing, "record_event"):
+        routing.route_by_score(None, rio, ScoreConfig())
+    assert rio.routing == "mar" and rio.dlq_reason != "no_recent_reviews"
