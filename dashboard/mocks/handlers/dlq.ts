@@ -165,6 +165,22 @@ export function dlqValidateError(status = 500) {
   );
 }
 
+export function dlqAcceptNameSuccess(
+  result: { routing: "mar" | "dlq"; dlq_reason: string | null } = {
+    routing: "mar",
+    dlq_reason: null,
+  },
+) {
+  return http.patch(`${BASE}/:rioId/aceitar-nome`, ({ params }) =>
+    HttpResponse.json({
+      status: "ok",
+      rio_id: params.rioId,
+      push_queued: result.routing === "mar",
+      ...result,
+    }),
+  );
+}
+
 export function dlqDescarteSuccess() {
   return http.patch(`${BASE}/:rioId/descarte`, () =>
     HttpResponse.json({ status: "ok", routing: "descarte", rio_id: "x" }),

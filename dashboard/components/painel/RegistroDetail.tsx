@@ -15,8 +15,9 @@ import {
   type RecordEvent,
 } from "@/lib/atrativos-api";
 import { WEIGHT_KEYS, WEIGHT_LABELS, type ConfigScore } from "@/lib/config-api";
+import { acceptNameDlqRecord } from "@/lib/dlq-api";
 import { engineKeys, transition } from "@/lib/engine-api";
-import { STAGE_LABELS, explainReason, fmt1, scorePotential, type ReasonTone } from "@/lib/registros";
+import { STAGE_LABELS, acceptNameMessage, explainReason, fmt1, scorePotential, type ReasonTone } from "@/lib/registros";
 
 /**
  * Registros detail panel (#88): motivo + next step, the 5-component score
@@ -171,6 +172,14 @@ export function AtrativoDetailPanel({
       key: commitKey,
       message,
       run: () => transition("atrativo", row.id, { to, expected: "dlq" }),
+      onDone: refresh,
+    });
+
+  const acceptName = () =>
+    commit({
+      key: commitKey,
+      message: `Nome de ${label} será aceito.`,
+      run: () => acceptNameDlqRecord(row.id).then((r) => void toast.success(acceptNameMessage(r))),
       onDone: refresh,
     });
 
@@ -340,6 +349,11 @@ export function AtrativoDetailPanel({
           <button type="button" className={BTN_PRIMARY} disabled={locked || busy} onClick={() => move("mar", `${label} vai para o Mar.`)}>
             Promover ao Mar
           </button>
+          {d?.dlq_reason === "nome_em_ingles" ? (
+            <button type="button" className={BTN} disabled={locked || busy} onClick={acceptName}>
+              Aceitar nome
+            </button>
+          ) : null}
           <button type="button" className={BTN} disabled={locked || busy || !d} onClick={() => setEditing(current)}>
             Editar
           </button>

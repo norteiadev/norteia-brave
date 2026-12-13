@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { ApiError } from "@/lib/api-client";
 import {
   type DlqListItem,
+  acceptNameDlqRecord,
   descarteDlqRecord,
   dlqKeys,
   fetchDlqList,
@@ -19,12 +20,14 @@ import {
   maskedPhoneFrom,
   rejectGate,
 } from "@/lib/gate-api";
+import { acceptNameMessage } from "@/lib/registros";
 
 /**
  * PainelRevisao — the "DLQ / Revisão" painel view (phase H).
  *
  * Folds the old dark /dlq + /gate routes into one painel-light review surface:
  *   - the DLQ queue (GET /api/v1/dlq) with per-record Validar / Descartar
+ *     (plus Aceitar nome on nome_em_ingles rows)
  *   - the WhatsApp gate queue of atrativos aguardando consulta
  *     (GET /api/v1/atrativos/gate) with Aprovar / Rejeitar
  *
@@ -71,6 +74,12 @@ export function PainelRevisao() {
     onSuccess: () => toast.success("Registro descartado"),
     onSettled: () => void qc.invalidateQueries({ queryKey: dlqKeys.all }),
   });
+  const dlqAcceptName = useMutation({
+    mutationFn: (item: DlqListItem) => acceptNameDlqRecord(item.id),
+    onError: (e) => toast.error(explainError(e)),
+    onSuccess: (r) => toast.success(acceptNameMessage(r)),
+    onSettled: () => void qc.invalidateQueries({ queryKey: dlqKeys.all }),
+  });
   const gateApprove = useMutation({
     mutationFn: (item: GateQueueItem) => approveGate(item.rio_id),
     onError: (e) => toast.error(explainError(e)),
@@ -86,7 +95,7 @@ export function PainelRevisao() {
 
   const dlqRows = dlq.data ?? [];
   const gateRows = gate.data ?? [];
-  const dlqBusy = dlqValidate.isPending || dlqDescarte.isPending;
+  const dlqBusy = dlqValidate.isPending || dlqDescarte.isPending || dlqAcceptName.isPending;
   const gateBusy = gateApprove.isPending || gateReject.isPending;
 
   return (
@@ -145,6 +154,16 @@ export function PainelRevisao() {
                     >
                       Validar
                     </ActionButton>
+                    {item.dlq_reason === "nome_em_ingles" ? (
+                      <ActionButton
+                        testId="revisao-dlq-aceitar-nome"
+                        onClick={() => dlqAcceptName.mutate(item)}
+                        disabled={dlqBusy}
+                        tone="approve"
+                      >
+                        Aceitar nome
+                      </ActionButton>
+                    ) : null}
                     <ActionButton
                       testId="revisao-dlq-descartar"
                       onClick={() => dlqDescarte.mutate(item)}

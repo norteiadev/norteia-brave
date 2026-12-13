@@ -20,6 +20,7 @@ import {
   promoteBulkZeroCandidates,
 } from "@/mocks/handlers/atrativos";
 import { configGetSuccess } from "@/mocks/handlers/config";
+import { dlqAcceptNameSuccess } from "@/mocks/handlers/dlq";
 import { engineModeSuccess, engineStatus, marRepushSuccess } from "@/mocks/handlers/engine";
 import { server } from "@/mocks/server";
 
@@ -412,6 +413,16 @@ describe("Registros — detail", () => {
     expect(motivo.getByText(/61,0/)).toBeInTheDocument();
   });
 
+  it("explains nome_em_ingles with its next step", async () => {
+    server.use(atrativoDetailSuccess({ ...DETAIL, dlq_reason: "nome_em_ingles" }));
+    const detail = await openMercado(mount());
+
+    const motivo = await detail.findByTestId("registros-motivo");
+    expect(motivo).toHaveTextContent("Nome em inglês");
+    expect(motivo).toHaveTextContent("o Google não trouxe o nome em português");
+    expect(motivo).toHaveTextContent("“Aceitar nome” se for nome próprio");
+  });
+
   it("shows an unknown motivo as its raw code", async () => {
     server.use(atrativoDetailSuccess({ ...DETAIL, dlq_reason: "algo_novo" }));
     const ui = mount();
@@ -601,6 +612,45 @@ describe("Registros — single actions with undo", () => {
     await expireWindow();
 
     expect(await ui.findByText(held)).toBeInTheDocument();
+  });
+
+  it("Aceitar nome calls the endpoint once, then reloads the record", async () => {
+    server.use(atrativoDetailSuccess({ ...DETAIL, dlq_reason: "nome_em_ingles" }), dlqAcceptNameSuccess());
+    const ui = mount();
+    const detail = await openMercado(ui);
+    await detail.findByTestId("registros-motivo");
+    const loads = count("GET /atrativos/rio-1");
+
+    fakeTimers();
+    fireEvent.click(detail.getByRole("button", { name: "Aceitar nome" }));
+    await expireWindow();
+
+    await waitFor(() => expect(count("PATCH /dlq/rio-1/aceitar-nome")).toBe(1));
+    expect(await ui.findByText("Nome aceito; o registro saiu da DLQ.")).toBeInTheDocument();
+    await waitFor(() => expect(count("GET /atrativos/rio-1")).toBeGreaterThan(loads));
+  });
+
+  it("Aceitar nome says when the score still keeps the record in the DLQ", async () => {
+    server.use(
+      atrativoDetailSuccess({ ...DETAIL, dlq_reason: "nome_em_ingles" }),
+      dlqAcceptNameSuccess({ routing: "dlq", dlq_reason: "score=61.00 below threshold_mar=70" }),
+    );
+    const ui = mount();
+    const detail = await openMercado(ui);
+    await detail.findByTestId("registros-motivo");
+
+    fakeTimers();
+    fireEvent.click(detail.getByRole("button", { name: "Aceitar nome" }));
+    await expireWindow();
+
+    expect(await ui.findByText("Nome aceito; o registro segue na DLQ por score.")).toBeInTheDocument();
+  });
+
+  it("Aceitar nome only shows for nome_em_ingles", async () => {
+    const detail = await openMercado(mount());
+    await detail.findByTestId("registros-motivo");
+
+    expect(detail.queryByRole("button", { name: "Aceitar nome" })).toBeNull();
   });
 
   it("locks every action while the motor is LIGADO, with a 'Pausar motor' shortcut", async () => {
