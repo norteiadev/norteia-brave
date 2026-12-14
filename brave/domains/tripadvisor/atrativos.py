@@ -61,6 +61,7 @@ from brave.core.nascente.service import store_raw
 from brave.core.quarantine import quarantine_poison
 from brave.core.rio.persist import persist_normalized
 from brave.core.rio.routing import (
+    MUNICIPIO_ENDERECO_KEY,
     MUNICIPIO_STEWARD_KEY,
     STICKY_DLQ_REASONS,
     process_nascente_record,
@@ -163,6 +164,8 @@ _MOVED_STALE_KEYS = (
     "distrito_name",
     "distrito_code",
     "distrito_municipio_ibge",
+    "google_municipio_ibge",
+    "municipio_revisar",
     "weekday_text",
     "phone",
     "website",
@@ -1089,7 +1092,8 @@ class TripAdvisorAtrativosIngest:
         only overrides a município the record has no evidence of its own for: no place_id,
         and no coords — or coords farther than _SAME_UF_KEEP_KM from TA's city seat (a
         homonym's point). TA's point and contact are a floor under Google's. A município the
-        steward corrected is never moved: when TA points elsewhere, nothing of its page applies.
+        steward corrected (or the address check moved) is never moved: when TA points
+        elsewhere, nothing of its page applies.
         """
         ta_uf = state_name_to_uf(geo.get("state_name") or "")
         if ta_uf is None:
@@ -1098,7 +1102,7 @@ class TripAdvisorAtrativosIngest:
         current = self._ibge(rio.municipio_id)
         current_ok = current is not None and current.uf == ta_uf
         match, distrito = self._resolve_ta_city(geo.get("city_name"), ta_uf)
-        if after.get(MUNICIPIO_STEWARD_KEY) and (
+        if (after.get(MUNICIPIO_STEWARD_KEY) or after.get(MUNICIPIO_ENDERECO_KEY)) and (
             ta_uf != rio.uf or (match is not None and match.ibge_code != rio.municipio_id)
         ):
             if ta_uf != rio.uf:

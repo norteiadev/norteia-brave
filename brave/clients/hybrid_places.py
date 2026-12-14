@@ -82,9 +82,9 @@ def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 6371.0 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
+_MUNICIPIO_KEYS = ("municipio_nome", "municipio_ibge", "uf_short", "municipio_from_locality")
 _SEARCH_KEYS = (
-    "place_id", "formatted_address", "types", "location", "municipio_nome",
-    "municipio_ibge", "uf_short", "municipio_from_locality", "distrito_hint",
+    "place_id", "formatted_address", "types", "location", *_MUNICIPIO_KEYS, "distrito_hint",
 )
 
 
@@ -131,6 +131,7 @@ def to_place_details(
         # Same Google point either way; Essentials first (first-party), Apify if it had none.
         "location": essentials.get("location") or apify.get("location"),
         "distrito_hint": essentials.get("distrito_hint", ""),
+        **{k: essentials.get(k) for k in _MUNICIPIO_KEYS},
         # Apify gives "R$ 40–60" text: no safe map to PRICE_LEVEL_* (Places gave 0% anyway).
         "price_level": None,
         "types": list(essentials.get("types") or []),
@@ -370,7 +371,7 @@ class HybridPlacesClient:
         if not cached:
             self._check_budgets(include_reviews, 1)
         # Essentials first: a retired id raises NotFound before an Apify run is paid.
-        # No uf is known here: municipio_ibge is not part of the details dict.
+        # No uf is known here: municipio_ibge resolves in Google's own state.
         essentials = await self._google.place_essentials(place_id, "")
         if item is None:
             item = await self._apify_single(query, include_reviews)

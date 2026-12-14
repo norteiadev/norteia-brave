@@ -85,6 +85,7 @@ from brave.observability.record_events import record_event
 from brave.shared.exceptions import CostGuardError, ProviderBalanceError
 from brave.shared.ibge_distritos import resolve_distrito
 from brave.shared.market_name import is_market_name
+from brave.shared.municipio_endereco import apply_address_municipio, judge_address_municipio
 
 if TYPE_CHECKING:
     from brave.clients.base import LLMClientProtocol, PlacesClientProtocol
@@ -821,7 +822,8 @@ class PlacesEnrichmentAgent:
              for a steward when the card is a natural place or the match a business.
           4. weekday_text (hours) + Google coords + atualidade=max(TA,Google) +
              most_recent_review_at + place_id_cache/google_place_id.
-          5. Mark google_enriched, flag_modified, re-score (route_by_score).
+          5. Mark google_enriched, flag_modified, município × address check (TA cards:
+             move or flag, apply_address_municipio), re-score (route_by_score).
         """
         if ta_unplaced(rio):
             # TA put the card in another UF and nothing placed it there: a Text Search /
@@ -882,6 +884,7 @@ class PlacesEnrichmentAgent:
         # a description-only backfill pass spends NO Places SKU. ANY external failure
         # degrades to the TA floor — a Places defect can never strand the record.
         details: dict[str, Any] = {}
+        target: Municipio | None = None  # where the address moves it (judge_address_municipio)
         place_id: str = normalized.get("place_id_cache") or ""
         consensus, self._consensus_search = self._consensus_search, None
         # Reviews are the only field that lifts Place Details from Enterprise ($20/1k) to
@@ -1154,6 +1157,12 @@ class PlacesEnrichmentAgent:
                 reviews_recent_count=reviews_recent_count,
             ).model_dump()
 
+            # The address may put the atrativo in another município than TA's grouping: the
+            # distrito and the description below belong to where it will be (moved at Step 5).
+            _, target = judge_address_municipio(self._session, rio, details)
+            if target is not None:
+                municipio, municipio_ibge = target.nome, target.ibge_code
+
             # Distrito from Places addressComponents (admin_area_level_3 → resolve_distrito),
             # replacing the old MD-breadcrumb resolver. Same six canonical keys the discovery
             # lane writes; all None when there's no hint / no reference table / no match.
@@ -1196,8 +1205,13 @@ class PlacesEnrichmentAgent:
         judged = False  # see below: the cascade reached a verdict on the description
         if wants_description and self._copywriter is not None:
             if description is None:
+                hint = new_normalized
+                if target is not None:  # TA's município and its distrito must not name the search
+                    hint = {**new_normalized, "municipio": municipio}
+                    if hint.get("distrito_municipio_ibge") != target.ibge_code:
+                        hint["distrito_name"] = None
                 description = await self.write_description(
-                    nome, municipio, uf, details, local_hint(new_normalized)
+                    nome, municipio, uf, details, local_hint(hint)
                 )
             prose, cascade, no_spend = description
             if no_spend:
@@ -1277,6 +1291,9 @@ class PlacesEnrichmentAgent:
         # Merge, never overwrite — see persist_normalized. From here on the merged value is
         # what the audit row, the timeline event and the re-score must read.
         new_normalized = persist_normalized(self._session, rio, normalized, new_normalized)
+        if details:
+            apply_address_municipio(self._session, self._config, rio, details)
+            new_normalized = dict(rio.normalized or {})
 
         write_audit(
             session=self._session,

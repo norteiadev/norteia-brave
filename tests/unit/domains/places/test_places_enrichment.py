@@ -83,6 +83,7 @@ def _make_rio(
     if extra_normalized:
         normalized.update(extra_normalized)
     rio.normalized = normalized
+    rio.municipio_id = normalized.get("municipio_id")  # the column mirrors normalized
     return rio
 
 

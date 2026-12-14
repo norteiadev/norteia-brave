@@ -500,6 +500,30 @@ def test_list_atrativos_description_pending(client, db_session: Session):
 
 
 @pytest.mark.integration
+def test_list_atrativos_filters_the_municipio_revisar_flag(client, db_session: Session):
+    """The steward's queue of doubtful addresses (issue #187): the Log event is pruned."""
+    flag = {"motivo": "so_localidade"}
+    rows = {
+        label: _make_atrativo(db_session, uf="AP", normalized={"name": label, **extra})
+        for label, extra in (
+            ("flagged", {"municipio_revisar": flag}),
+            ("answered", {"municipio_revisar": None}),
+            ("never flagged", {}),
+        )
+    }
+    db_session.commit()
+
+    def listed(query: str) -> set[str]:
+        r = client.get(f"/api/v1/atrativos?uf=AP&limit=500{query}", headers=BEARER_HEADERS)
+        assert r.status_code == 200, r.text
+        ids = {i["id"] for i in r.json()["items"]}
+        return {label for label, rio in rows.items() if str(rio.id) in ids}
+
+    assert listed("&municipio_revisar=true") == {"flagged"}
+    assert listed("") == {"flagged", "answered", "never flagged"}
+
+
+@pytest.mark.integration
 def test_list_atrativos_pii_masked(client, db_session: Session):
     """GET /api/v1/atrativos/{id} → phone_e164 NOT in response; phone_masked present (T-08-04)."""
     normalized = {
@@ -891,6 +915,22 @@ def test_edit_municipio_moves_the_whole_record_and_marks_it(
     assert audit.before_state["municipio_id"] == old
     assert audit.before_state["distrito_name"] == "Solemar"  # provenance of what was dropped
     assert audit.after_state["municipio_id"] == new
+
+
+@pytest.mark.integration
+def test_edit_municipio_answers_the_address_flag(
+    client, db_session: Session, unlock_editing, municipios
+):
+    """The steward's choice closes municipio_revisar; the address mark is server-owned."""
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, municipio_revisar={"motivo": "so_localidade"})
+
+    r = _edit(client, rio, municipio_id=new, municipio_endereco={"para": "x"})
+
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    assert rio.normalized["municipio_revisar"] is None
+    assert "municipio_endereco" not in rio.normalized
 
 
 @pytest.mark.integration
