@@ -871,6 +871,22 @@ def test_edit_municipio_moves_the_whole_record_and_marks_it(
 
 
 @pytest.mark.integration
+def test_edit_municipio_answers_the_address_flag(
+    client, db_session: Session, unlock_editing, municipios
+):
+    """The steward's choice closes municipio_revisar; the address mark is server-owned."""
+    old, new = municipios("Praia Grande"), municipios("São Vicente")
+    rio = _in_wrong_municipio(db_session, old, municipio_revisar={"motivo": "so_localidade"})
+
+    r = _edit(client, rio, municipio_id=new, municipio_endereco={"para": "x"})
+
+    assert r.status_code == 200, r.text
+    db_session.expire_all()
+    assert rio.normalized["municipio_revisar"] is None
+    assert "municipio_endereco" not in rio.normalized
+
+
+@pytest.mark.integration
 def test_edit_municipio_clears_a_conflicting_ta_uf_and_audits_it(
     client, db_session: Session, unlock_editing, municipios
 ):

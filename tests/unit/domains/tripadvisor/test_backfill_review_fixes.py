@@ -651,7 +651,8 @@ async def test_bulk_skips_cards_its_chain_already_missed() -> None:
     [("State of Minas Gerais", "Uberlandia"), ("State of Mato Grosso", "Pocone")],
     ids=["same-uf", "other-uf"],
 )
-async def test_steward_municipio_survives_ta_pointing_to_another_city(state, city) -> None:
+@pytest.mark.parametrize("mark", ["municipio_steward", "municipio_endereco"])
+async def test_steward_municipio_survives_ta_pointing_to_another_city(state, city, mark) -> None:
     from structlog.testing import capture_logs
 
     from brave.domains.tripadvisor.ibge import IbgeMunicipio
@@ -679,7 +680,7 @@ async def test_steward_municipio_survives_ta_pointing_to_another_city(state, cit
         "descricao_editorial": "Texto.",
         "parent_rio_id": "p",
         "parent_source_ref": "ibge:MG:3100000",
-        "municipio_steward": {"municipio_id": "3100000", "at": "2026-12-05T00:00:00+00:00"},
+        mark: {"municipio_id": "3100000", "at": "2026-12-05T00:00:00+00:00"},
     }
     rio = _bulk_rio(**kept)
     rio.municipio_id = "3100000"

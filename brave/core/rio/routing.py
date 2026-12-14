@@ -60,6 +60,13 @@ STICKY_DLQ_REASONS = frozenset(
 # normalized[MUNICIPIO_STEWARD_KEY] = {"municipio_id", "at"}: a steward corrected the município
 # (Painel edit). No source — a new Nascente version, the TA backfill — moves it back.
 MUNICIPIO_STEWARD_KEY = "municipio_steward"
+# The município × Google address check (brave.shared.municipio_endereco, issue #187):
+# Google's IBGE code; {"de", "para", "at"} of an automatic move (locks the município against
+# sources like the steward mark, but a later check may still move it); and {"motivo", ...} of
+# a doubtful divergence, waiting for the steward.
+GOOGLE_MUNICIPIO_KEY = "google_municipio_ibge"
+MUNICIPIO_ENDERECO_KEY = "municipio_endereco"
+MUNICIPIO_REVISAR_KEY = "municipio_revisar"
 # Sub-município localization: stale once the record leaves the município it was found in.
 DISTRITO_KEYS = (
     "distrito_name",
@@ -69,7 +76,7 @@ DISTRITO_KEYS = (
     "subdistrito_code",
     "distrito_source",
 )
-# What a new Nascente version never touches on a record carrying the steward mark.
+# What a new Nascente version never touches on a record carrying the steward or address mark.
 _STEWARD_MUNICIPIO_KEYS = frozenset(
     {
         "municipio",
@@ -376,16 +383,17 @@ def _apply_new_version(
     Places address, signal, backfilled geo) is kept, while lane facts nobody touched
     (participates_mtur, parent linkage, review_count, category...) follow the source.
     Re-scored only when a score input moved and the record still waits on the score.
-    A município the steward set (MUNICIPIO_STEWARD_KEY) stays, column and linkage — even
-    when the steward confirmed the value the old version had.
+    A município the steward set (MUNICIPIO_STEWARD_KEY) or the address check moved
+    (MUNICIPIO_ENDERECO_KEY) stays, column and linkage — even when a version in between
+    agreed with it.
     """
     old = session.get(NascenteRecord, rio.nascente_id)
     base = _build_normalized(old) if old is not None else {}
     current = dict(rio.normalized or {})
     after = dict(current)
-    steward = bool(current.get(MUNICIPIO_STEWARD_KEY))
+    locked = bool(current.get(MUNICIPIO_STEWARD_KEY) or current.get(MUNICIPIO_ENDERECO_KEY))
     for key, value in _build_normalized(nascente).items():
-        if steward and key in _STEWARD_MUNICIPIO_KEYS:
+        if locked and key in _STEWARD_MUNICIPIO_KEYS:
             continue
         if key not in current or current[key] == base.get(key):
             after[key] = value
@@ -394,7 +402,7 @@ def _apply_new_version(
         persist_normalized(session, rio, current, after)
     old_municipio_id = ((old.payload or {}) if old is not None else {}).get("municipio_id")
     new_municipio_id = (nascente.payload or {}).get("municipio_id")
-    if new_municipio_id and not steward and rio.municipio_id == old_municipio_id:
+    if new_municipio_id and not locked and rio.municipio_id == old_municipio_id:
         rio.municipio_id = new_municipio_id
     # Repoint even with no field change: the Painel's 'unrouted' count joins on nascente_id
     # over ACTIVE versions, so a stale pointer shows the record as never routed.

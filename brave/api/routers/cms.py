@@ -48,13 +48,18 @@ from brave.core.models import (
     RioRecord,
     mask_phone,
 )
-from brave.core.rio.routing import DISTRITO_KEYS, MUNICIPIO_STEWARD_KEY, route_by_score
+from brave.core.rio.routing import (
+    DISTRITO_KEYS,
+    MUNICIPIO_ENDERECO_KEY,
+    MUNICIPIO_STEWARD_KEY,
+    route_by_score,
+)
 from brave.domains.places.signal_agent import (
     TEMPORARILY_CLOSED,
     TEMPORARILY_CLOSED_REASON,
 )
 from brave.observability.audit import write_audit
-from brave.shared.destino import ensure_destino
+from brave.shared.municipio_endereco import move_municipio
 
 logger = structlog.get_logger(__name__)
 
@@ -256,12 +261,15 @@ def _record_events_for(db: Session, canonical_key: str | None) -> list[dict]:
     ]
 
 
-def _municipio_correction(db: Session, rio: RioRecord, code: str) -> dict[str, Any]:
-    """The normalized keys a steward's município correction rewrites, all derived from ``code``.
+def _municipio_correction(
+    db: Session, rio: RioRecord, code: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(changes, mark) of a steward's município correction, all derived from ``code``.
 
     422 (nothing written) when ``code`` is not an IBGE município of the record's UF. Ensures
-    the new parent destino. The mark keeps every source from moving the record back. Only an
-    atrativo has a parent: a destino would be made its own parent (422).
+    the new parent destino and sets the rio.municipio_id column (move_municipio). The mark
+    keeps every source from moving the record back. Only an atrativo has a parent: a destino
+    would be made its own parent (422).
     """
     if rio.entity_type != "attraction":
         raise HTTPException(
@@ -272,24 +280,11 @@ def _municipio_correction(db: Session, rio: RioRecord, code: str) -> dict[str, A
         raise HTTPException(
             status_code=422, detail=f"municipio_id {code!r} não é um município de {rio.uf}"
         )
-    parent_rio_id, parent_source_ref, parent_mar_id = ensure_destino(
-        db,
-        load_effective_config(db).score,
-        ibge_code=municipio.ibge_code,
-        nome=municipio.nome,
-        uf=municipio.uf,
+    changes = move_municipio(
+        db, load_effective_config(db).score, rio, rio.normalized or {}, municipio
     )
-    return {
-        "municipio": municipio.nome,
-        "municipio_id": municipio.ibge_code,
-        "parent_rio_id": str(parent_rio_id),
-        "parent_source_ref": parent_source_ref,
-        "parent_mar_id": str(parent_mar_id) if parent_mar_id else None,
-        MUNICIPIO_STEWARD_KEY: {
-            "municipio_id": municipio.ibge_code,
-            "at": datetime.now(UTC).isoformat(),
-        },
-    }
+    mark = {"municipio_id": municipio.ibge_code, "at": datetime.now(UTC).isoformat()}
+    return changes, {MUNICIPIO_STEWARD_KEY: mark}
 
 
 # ===========================================================================
@@ -1001,30 +996,23 @@ def edit_atrativo(
     before_state: dict[str, Any] = {"normalized_keys": list((rio.normalized or {}).keys())}
 
     # T-08-05: exclude phone_e164 from body.fields — never allow PII overwrite via edit.
-    # The steward mark is server-owned.
-    sanitized_fields = {
-        k: v for k, v in body.fields.items() if k not in ("phone_e164", MUNICIPIO_STEWARD_KEY)
-    }
+    # The município marks are server-owned.
+    server_owned = ("phone_e164", MUNICIPIO_STEWARD_KEY, MUNICIPIO_ENDERECO_KEY)
+    sanitized_fields = {k: v for k, v in body.fields.items() if k not in server_owned}
 
     # Pitfall 3: reassign + flag_modified; never mutate in-place
     normalized = dict(rio.normalized or {})
     correction: dict[str, Any] = {}
     if "municipio_id" in sanitized_fields:
-        correction = _municipio_correction(db, rio, str(sanitized_fields["municipio_id"]))
-        code = correction["municipio_id"]
-        replaced = {k: normalized.get(k) for k in correction if k != MUNICIPIO_STEWARD_KEY}
-        if rio.municipio_id != code and normalized.get("distrito_municipio_ibge") != code:
-            stale = [
-                k for k in DISTRITO_KEYS if normalized.get(k) is not None and k not in body.fields
-            ]
-            replaced.update({k: normalized[k] for k in stale})
-            normalized.update(dict.fromkeys(stale))
-        if normalized.get("ta_uf") not in (None, rio.uf):
-            # TA's other-UF verdict holds a record out of Places/copy: the steward placed it.
-            replaced["ta_uf"] = normalized["ta_uf"]
-            normalized["ta_uf"] = None
-        before_state.update(replaced, municipio_id=rio.municipio_id)
-        rio.municipio_id = code
+        old_municipio_id = rio.municipio_id
+        changes, mark = _municipio_correction(db, rio, str(sanitized_fields["municipio_id"]))
+        # A distrito sent in this same edit is the steward's, not a stale one.
+        changes = {
+            k: v for k, v in changes.items() if k not in DISTRITO_KEYS or k not in body.fields
+        }
+        before_state.update({k: normalized.get(k) for k in changes}, municipio_id=old_municipio_id)
+        normalized.update(changes)
+        correction = {k: v for k, v in changes.items() if k not in (*DISTRITO_KEYS, "ta_uf")} | mark
     normalized.update(sanitized_fields)
     normalized.update(correction)
     renamed = rio.entity_type == "attraction" and normalized.get("name") != (

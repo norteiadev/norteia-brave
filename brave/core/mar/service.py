@@ -309,8 +309,8 @@ EDITORIAL_ATTRACTION_FIELDS: tuple[str, ...] = (
 # Internal/board-only normalized keys, never part of the Mar canonical: the five reliability
 # *_value criteria, recency evidence, the masked WhatsApp contact (Phase F) and its window
 # state, the Places/TA backfill markers (C1 google_enriched / ta_backfilled_at / ta_uf,
-# google_fetched_at), the copywriter retry counters, the cascade gate verdicts and the
-# steward's município mark. Leaking a counter or a timestamp would supersede (and re-push)
+# google_fetched_at), the copywriter retry counters, the cascade gate verdicts, the
+# steward's município mark and the município × address check. Leaking a counter or a timestamp would supersede (and re-push)
 # an active Mar row for a purely internal change.
 _NON_CANONICAL_KEYS = frozenset(
     {
@@ -338,6 +338,9 @@ _NON_CANONICAL_KEYS = frozenset(
         "google_tipo_aceito",
         "categoria_liberada",
         "municipio_steward",
+        "google_municipio_ibge",
+        "municipio_endereco",
+        "municipio_revisar",
         "google_name",
         NOME_ACEITO_KEY,
     }
