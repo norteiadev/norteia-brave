@@ -793,28 +793,22 @@ def test_promote_enqueues_publish(client, db_session: Session, enqueued):
 # ATRATIVOS — steward correction of the município (PATCH /edit with municipio_id)
 # ===========================================================================
 
-# Fake UFs: the destinos these tests commit never show up in another test's UF query.
+# Fake UFs: no real row shares them.
 _UF, _OTHER_UF = "ZX", "ZY"
 
 
 @pytest.fixture
 def municipios(db_session: Session):
-    """Factory of committed IBGE reference rows, removed afterwards (the table is shared)."""
+    """Factory of IBGE reference rows, rolled back with ``db_session``."""
     from brave.core.models import Municipio  # noqa: PLC0415
-
-    codes: list[str] = []
 
     def _make(nome: str, uf: str = _UF) -> str:
         code = uuid.uuid4().hex[:7]
         db_session.add(Municipio(ibge_code=code, nome=nome, uf=uf, lat=-23.9, lng=-46.4))
         db_session.commit()
-        codes.append(code)
         return code
 
-    yield _make
-    db_session.rollback()
-    db_session.query(Municipio).filter(Municipio.ibge_code.in_(codes)).delete()
-    db_session.commit()
+    return _make
 
 
 def _in_wrong_municipio(
