@@ -277,6 +277,30 @@ async def test_text_search_flags_a_municipio_read_from_locality(monkeypatch):
     assert results[0]["municipio_from_locality"] is True
 
 
+async def test_place_details_resolves_the_municipio_in_googles_own_state(monkeypatch):
+    """The addressComponents Details already asks for give the município (issue #187)."""
+    monkeypatch.setenv("RUN_REAL_EXTERNALS", "true")
+    response = _make_place_response()
+    response.address_components = (
+        _make_search_response(municipio="Campo Grande", uf_short="MS").places[0].address_components
+    )
+    mock_client = MagicMock()
+    mock_client.get_place = AsyncMock(return_value=response)
+
+    with patch("google.maps.places_v1.PlacesAsyncClient", return_value=mock_client):
+        from brave.clients.places import RealPlacesClient
+
+        client = RealPlacesClient(
+            api_key="test-key", ibge_lookup={("campo grande", "MS"): "5002704"}
+        )
+        client._client = mock_client
+        details = await client.place_details("ChIJtest001")
+
+    assert details["municipio_nome"] == "Campo Grande"
+    assert (details["municipio_ibge"], details["uf_short"]) == ("5002704", "MS")
+    assert details["municipio_from_locality"] is False
+
+
 # ---------------------------------------------------------------------------
 # T5 — review.publish_time proto Timestamp converted via ToDatetime()
 # ---------------------------------------------------------------------------

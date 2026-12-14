@@ -32,6 +32,7 @@ DETAILS_KEYS = {
     "place_id", "name", "formatted_address", "international_phone_number", "website",
     "business_status", "weekday_text", "reviews", "location", "distrito_hint",
     "price_level", "types", "primary_type",
+    "municipio_nome", "municipio_ibge", "uf_short", "municipio_from_locality",
 }
 SEARCH_KEYS = {
     "place_id", "name", "formatted_address", "types", "location", "municipio_nome",

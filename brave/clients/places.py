@@ -589,6 +589,9 @@ class RealPlacesClient:
             "reviews": reviews,
             "location": location,
             "distrito_hint": distrito_hint,
+            # From the addressComponents the mask already asks for; resolved in Google's own
+            # state (the município × address check compares it with the record's).
+            **self._municipio_fields(place.address_components or []),
             "price_level": price_level,
             "types": list(place.types or []),
             # Pro-tier field: free here, the mask already bills Enterprise.
@@ -599,6 +602,28 @@ class RealPlacesClient:
             "places_place_details_ok", place_id=place_id, include_reviews=include_reviews
         )
         return result
+
+    def _municipio_fields(self, components: Any, uf: str = "") -> dict[str, Any]:
+        """municipio_nome / municipio_ibge / uf_short / municipio_from_locality of one place.
+
+        ibge resolves within ``uf``, or Google's own state when ``uf`` is "" (a refresh by
+        place_id knows no UF); "" when Google puts the place in another state — a homonym
+        município would otherwise get the requested UF's code.
+        """
+        municipio_nome, uf_short = _extract_municipio_from_components(components)
+        uf_short = (uf_short or "").upper()
+        uf = (uf or uf_short).upper()
+        in_other_uf = len(uf_short) == 2 and uf_short != uf
+        return {
+            "municipio_nome": municipio_nome,
+            "municipio_ibge": (
+                "" if in_other_uf
+                else self._ibge_lookup.get((_normalize_name(municipio_nome), uf), "")
+            ),
+            "uf_short": uf_short,
+            "municipio_from_locality": bool(municipio_nome)
+            and not any("administrative_area_level_2" in c.types for c in components),
+        }
 
     async def place_essentials(self, place_id: str, uf: str) -> dict[str, Any]:
         """Place Details at the Essentials SKU only (places_provider="hybrid").
@@ -624,15 +649,6 @@ class RealPlacesClient:
         self._record_spend(USD_DETAILS_ESSENTIALS)
 
         components = place.address_components or []
-        municipio_nome, uf_short = _extract_municipio_from_components(components)
-        uf_short = (uf_short or "").upper()
-        # uf "" (a refresh by place_id knows no UF): resolve against Google's own state.
-        uf = (uf or uf_short).upper()
-        in_other_uf = len(uf_short) == 2 and uf_short != uf
-        municipio_ibge = (
-            "" if in_other_uf
-            else self._ibge_lookup.get((_normalize_name(municipio_nome), uf), "")
-        )
         result = {
             "place_id": place.id,
             "formatted_address": place.formatted_address or "",
@@ -641,11 +657,7 @@ class RealPlacesClient:
                 {"lat": place.location.latitude, "lng": place.location.longitude}
                 if place.location else None
             ),
-            "municipio_nome": municipio_nome,
-            "municipio_ibge": municipio_ibge,
-            "uf_short": uf_short,
-            "municipio_from_locality": bool(municipio_nome)
-            and not any("administrative_area_level_2" in c.types for c in components),
+            **self._municipio_fields(components, uf),
             "distrito_hint": _extract_distrito_from_components(components),
         }
         logger.info("places_place_essentials_ok", place_id=place_id, uf=uf)
