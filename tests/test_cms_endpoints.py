@@ -76,12 +76,41 @@ def enqueued(app):
         app.dependency_overrides.pop(get_publish_enqueue, None)
 
 
+@pytest.fixture
+def db_session(app, db_engine):
+    """Shadows conftest's: the test and the API join one outer transaction that is rolled back,
+    so their commits are only SAVEPOINTs and no row outlives the test (the DB is shared)."""
+    from brave.api.deps import get_db  # noqa: PLC0415
+
+    conn = db_engine.connect()
+    outer = conn.begin()
+
+    def new_session() -> Session:
+        return Session(bind=conn, join_transaction_mode="create_savepoint")
+
+    session = new_session()
+
+    def _get_db():
+        session.commit()  # release the test's SAVEPOINT: the request's must not nest inside it
+        with new_session() as request_session:
+            yield request_session
+            request_session.commit()
+
+    app.dependency_overrides[get_db] = _get_db
+    try:
+        yield session
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        session.close()
+        outer.rollback()
+        conn.close()
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _purge_committed_leftovers(db_engine):
-    """These tests commit their rows (the API reads through its own session), so every run
-    leaves atrativos/destinos behind; once a UF passed 500 rows the ``limit=500`` list
-    assertions stopped finding the row just created. Purge earlier runs' leftovers (the
-    helpers' ``atrativo:``/``destino:`` keys) that nothing references, before the module.
+    """A shared test DB may hold atrativos/destinos that committed runs left behind; once a UF
+    passed 500 rows the ``limit=500`` list assertions stopped finding the row just created.
+    Purge the leftovers (the helpers' ``atrativo:``/``destino:`` keys) that nothing references.
     No Postgres up → nothing to purge: the 401 tests still run without a DB."""
     from sqlalchemy import text  # noqa: PLC0415
     from sqlalchemy.exc import OperationalError  # noqa: PLC0415
