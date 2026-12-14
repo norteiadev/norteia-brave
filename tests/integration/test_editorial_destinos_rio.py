@@ -18,7 +18,7 @@ from brave.tasks import pipeline
 
 pytestmark = pytest.mark.integration
 
-UF = "ZX"  # synthetic: no real row shares it
+UF = "ZR"  # synthetic: no real row, and no other test file, shares it
 NEW, SEEN = f"ibge:{UF}:9970001", f"ibge:{UF}:9970002"
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "editorial_destinos_rio.py"
 
