@@ -51,6 +51,7 @@ from brave.core.models import (
 from brave.core.rio.routing import (
     DISTRITO_KEYS,
     MUNICIPIO_ENDERECO_KEY,
+    MUNICIPIO_REVISAR_KEY,
     MUNICIPIO_STEWARD_KEY,
     route_by_score,
 )
@@ -732,13 +733,15 @@ def list_atrativos(
     sub_state: str | None = Query(None),
     parent_mar_id: str | None = Query(None),
     routing: str | None = Query(None),
+    municipio_revisar: bool | None = Query(None),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=500),
     db: Session = Depends(get_db),
 ) -> dict:
     """List atrativos across all FSM sub_states (D-04, T-08-01, T-08-04).
 
-    Filters: uf, sub_state, parent_mar_id (JSON subscript on normalized), routing.
+    Filters: uf, sub_state, parent_mar_id (JSON subscript on normalized), routing,
+    municipio_revisar (true → only records whose address check waits for the steward).
     parent_mar_id uses as_string() JSON subscript (NOT JSONB @> operator — Pitfall 2).
 
     LGPD: _safe_normalized applied on every atrativo in the response. phone_e164
@@ -758,6 +761,9 @@ def list_atrativos(
         stmt = stmt.where(RioRecord.normalized["parent_mar_id"].as_string() == str(parent_mar_id))
     if routing:
         stmt = stmt.where(RioRecord.routing == routing)
+    if municipio_revisar:
+        # ->> is SQL NULL for an absent key and for the JSON null of an answered flag.
+        stmt = stmt.where(RioRecord.normalized[MUNICIPIO_REVISAR_KEY].as_string().is_not(None))
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     # List rows never read the 1536-float vector or the score breakdown.
