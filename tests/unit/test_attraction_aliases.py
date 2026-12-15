@@ -24,14 +24,20 @@ from brave.core.models import RioRecord
         ),
         # Google's name differs from the published TA name.
         (
-            {"name": "Acervo Cultural Santo Antonio Museu da Erva Mate", "google_name": "Museu da Erva Mate"},
+            {
+                "name": "Acervo Cultural Santo Antonio Museu da Erva Mate",
+                "google_name": "Museu da Erva Mate",
+            },
             ["Museu da Erva Mate"],
         ),
         # Same name up to case, accent and punctuation: not an alias.
         ({"name": "Praia de Camburi", "google_name": "PRAIA DE CAMBURI"}, []),
         ({"name": "Aguas de Sao Pedro", "google_name": "Águas de São Pedro"}, []),
         # TA's name folds to the display name (dropped); Google names another thing (alias).
-        ({"name": "Igreja Santo Antonio", "google_name": "Paróquia Santo Antônio"}, ["Paróquia Santo Antônio"]),
+        (
+            {"name": "Igreja Santo Antonio", "google_name": "Paróquia Santo Antônio"},
+            ["Paróquia Santo Antônio"],
+        ),
         # Nothing else known.
         ({"name": "Cachoeira da Toca"}, []),
         ({"name": "Cachoeira da Toca", "google_name": None, "nomes_anteriores": None}, []),
@@ -41,7 +47,11 @@ from brave.core.models import RioRecord
             {
                 "name": "Cachoeira da Farofa",
                 "google_name": "Cachoeira Farofa - Canela",
-                "nomes_anteriores": ["Farofa Waterfall", "farofa  waterfall", "Cachoeira da Farofa"],
+                "nomes_anteriores": [
+                    "Farofa Waterfall",
+                    "farofa  waterfall",
+                    "Cachoeira da Farofa",
+                ],
             },
             ["Cachoeira Farofa - Canela", "Farofa Waterfall"],
         ),
@@ -56,9 +66,9 @@ def test_attraction_aliases(normalized: dict, expected: list[str]) -> None:
 def test_attraction_aliases_cut_at_200_chars_before_deduping() -> None:
     long = "x" * 250
     # The API validates a string of at most 200: cut, and the cut copies are one alias.
-    assert attraction_aliases({"name": "Real", "google_name": long, "nomes_anteriores": [long]}) == [
-        "x" * 200
-    ]
+    assert attraction_aliases(
+        {"name": "Real", "google_name": long, "nomes_anteriores": [long]}
+    ) == ["x" * 200]
 
 
 def _rio(normalized: dict) -> RioRecord:
