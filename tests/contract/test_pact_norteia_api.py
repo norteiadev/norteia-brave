@@ -40,7 +40,7 @@ from pact import Pact  # type: ignore[import-untyped]
 
 from brave.clients.norteia_api import NorteiaApiClient
 from brave.core.mar.publication import editorial_destination_payload
-from brave.core.mar.service import build_push_payload
+from brave.core.mar.service import attraction_aliases, build_push_payload, display_name
 from brave.core.models import EditorialDestination
 
 # ---------------------------------------------------------------------------
@@ -110,12 +110,16 @@ DESTINATION_PAYLOAD = _payload(
     87.5,
 )
 
-# TripAdvisor per-UF lane, fully enriched (Places + description + distrito).
+# TA's English name, replaced by Google's pt-BR one: TA's name rides as an alias (#193).
+_FUMACA = {"name": "Fumaca Waterfall", "google_name": "Cachoeira da Fumaca"}
+
+# TripAdvisor per-UF lane, fully enriched (Places + description + distrito + aliases).
 ATTRACTION_PAYLOAD = _payload(
     "attraction",
     "tripadvisor:attraction:2408107",
     {
-        "name": "Cachoeira da Fumaca",
+        "name": display_name(_FUMACA),
+        "aliases": attraction_aliases(_FUMACA),
         "category": "Cachoeiras",  # C6: the card category becomes `type`
         "municipio": "Palmeiras",
         "municipio_id": "2923308",
@@ -274,7 +278,7 @@ _API_ATTRACTION_KEYS = {
     "longitude", "address", "instagram", "whatsapp", "telefone", "website", "opening_hours",
     "accessibility", "how_to_get_there", "tips", "safety_alerts", "local_infrastructure",
     "curiosities", "reliability_score", "provenance", "visibility", "published_at",
-    "destino", "place", "editorial_cleared",
+    "destino", "place", "editorial_cleared", "aliases",
 }
 _API_DESTINO_KEYS = {"source_ref", "source", "tourist_name", "municipio_ibge",
                      "reliability_score", "provenance"}
@@ -289,7 +293,7 @@ _API_DESTINATION_KEYS = {
     # editorial columns (IngestDestinationRequest, norteia-api origin/develop)
     "best_time_to_visit", "seasonality", "how_to_get_there", "recommended_duration", "tips",
     "estimated_spending_range", "predominant_audience_profile", "pace_profile",
-    "connectivity_level", "safety_alerts",
+    "connectivity_level", "safety_alerts", "aliases",
     # the Mtur columns (F1), already in IngestDestinationRequest
     "offer_type", "latitude", "longitude", "estimated_hotel_capacity",
 }
@@ -418,9 +422,16 @@ def test_push_attraction_contract(description, payload):
 )
 def test_every_produced_attraction_key_is_one_the_api_validates(payload):
     assert set(payload) <= _API_ATTRACTION_KEYS
+
     assert set(payload.get("destino", {})) <= _API_DESTINO_KEYS
     assert set(payload.get("place", {})) <= _API_PLACE_KEYS
     assert None not in payload.get("place", {}).values()  # F93: no null place keys
+
+
+def test_the_attraction_interaction_carries_the_names_it_replaced():
+    assert ATTRACTION_PAYLOAD["name"] == "Cachoeira da Fumaca"
+    assert ATTRACTION_PAYLOAD["aliases"] == ["Fumaca Waterfall"]
+    assert "aliases" not in ATTRACTION_BULK_PAYLOAD
 
 
 def test_every_produced_destination_key_is_one_the_api_validates():
