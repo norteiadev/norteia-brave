@@ -48,6 +48,8 @@ RECENCIA_DISPENSADA_KEY = "recencia_dispensada"
 # Compared with ``name``, so it stops counting once the name changes — and keeps counting when
 # Google later only adds accents to it.
 NOME_ACEITO_KEY = "nome_aceito"
+# The names a steward replaced (internal, server-owned): they become aliases on the platform.
+PREVIOUS_NAMES_KEY = "nomes_anteriores"
 # DLQ reason of an atrativo held for name review. Not sticky: every re-score decides again.
 NOME_EM_INGLES_REASON = "nome_em_ingles"
 # A natural atrativo (beach, waterfall, cave...) does not close and is reviewed rarely: the
@@ -342,6 +344,7 @@ _NON_CANONICAL_KEYS = frozenset(
         "municipio_endereco",
         "municipio_revisar",
         "google_name",
+        PREVIOUS_NAMES_KEY,
         NOME_ACEITO_KEY,
     }
 )
@@ -400,6 +403,31 @@ def display_name(normalized: dict[str, Any]) -> str:
     return re.sub(r"\w+", restore, name)
 
 
+_ALIAS_MAX_LEN = 200  # norteia-api: aliases.* is a string of at most 200
+
+
+def attraction_aliases(normalized: dict[str, Any]) -> list[str]:
+    """The other names the attraction answers to, for the platform's search (#193).
+
+    TA's name, Google's and the steward's previous ones (``PREVIOUS_NAMES_KEY``), in that order,
+    minus the empty ones and whatever folds to the published name or to an earlier alias
+    (case, accent and punctuation do not make another name). Each is cut to the API's limit.
+    """
+    candidates = [
+        normalized.get("name"),
+        normalized.get("google_name"),
+        *(normalized.get(PREVIOUS_NAMES_KEY) or []),
+    ]
+    seen = {_fold(display_name(normalized))}
+    aliases: list[str] = []
+    for candidate in candidates:
+        alias = str(candidate or "").strip()[:_ALIAS_MAX_LEN].strip()
+        if alias and _fold(alias) not in seen:
+            seen.add(_fold(alias))
+            aliases.append(alias)
+    return aliases
+
+
 def english_name_pending(normalized: dict[str, Any]) -> bool:
     """True when the name that would publish still has an English term nobody accepted (AJ-17)."""
     name = _LEADING_CAVE.sub("", display_name(normalized))
@@ -433,6 +461,11 @@ def upsert_mar_snapshot(session: Session, rio_record: RioRecord) -> MarRecord:
     }
     if entity_type == "attraction" and canonical.get("name"):
         canonical["name"] = display_name(normalized)
+    # ponytail: an emptied list is omitted (not sent as []), so the API keeps the aliases it
+    # already holds if Google's name later stops differing; send [] if that ever matters.
+    # Omitting it for a record without aliases also keeps its canonical identical (no supersession).
+    if entity_type == "attraction" and (aliases := attraction_aliases(normalized)):
+        canonical["aliases"] = aliases
 
     # Build provenance (D-06) — full per-criterion breakdown + score_version
     provenance: dict[str, Any] = {
@@ -539,6 +572,11 @@ def reopen_from_error_report(
     return rio
 
 
+def _aliases_for_push(canonical: dict[str, Any]) -> dict[str, list[str]]:
+    aliases = canonical.get("aliases")
+    return {"aliases": aliases} if aliases else {}
+
+
 def build_push_payload(
     mar_record: MarRecord,
     rio_record: RioRecord,
@@ -595,6 +633,7 @@ def build_push_payload(
             # `boolean default false`, so a null would be a lie about a município we
             # have data for, and `False` is exactly what "not in the Mapa" means.
             "participates_mtur": bool(canonical.get("participates_mtur")),
+            **_aliases_for_push(canonical),
         }
 
     # attraction
@@ -640,6 +679,7 @@ def build_push_payload(
         "website": canonical.get("website") or contacts.get("website"),
         "reliability_score": reliability,
         "provenance": flat_provenance,
+        **_aliases_for_push(canonical),
         # No `visibility`: the API keeps its own moderation state (a community hide) on a
         # re-push. publish() adds hidden/published only when Brave retracts / re-shows (F47).
     }

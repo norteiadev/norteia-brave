@@ -38,7 +38,12 @@ from brave.api.deps import (
 from brave.api.routers.workers import _scrub_event_data, _scrub_event_text
 from brave.config.runtime import load_effective_config
 from brave.core.mar.publication import promote
-from brave.core.mar.service import NOME_ACEITO_KEY, NOME_EM_INGLES_REASON, has_active_mar
+from brave.core.mar.service import (
+    NOME_ACEITO_KEY,
+    NOME_EM_INGLES_REASON,
+    PREVIOUS_NAMES_KEY,
+    has_active_mar,
+)
 from brave.core.models import (
     AuditLog,
     MarRecord,
@@ -1002,8 +1007,13 @@ def edit_atrativo(
     before_state: dict[str, Any] = {"normalized_keys": list((rio.normalized or {}).keys())}
 
     # T-08-05: exclude phone_e164 from body.fields — never allow PII overwrite via edit.
-    # The município marks are server-owned.
-    server_owned = ("phone_e164", MUNICIPIO_STEWARD_KEY, MUNICIPIO_ENDERECO_KEY)
+    # The município marks and the previous names are server-owned.
+    server_owned = (
+        "phone_e164",
+        MUNICIPIO_STEWARD_KEY,
+        MUNICIPIO_ENDERECO_KEY,
+        PREVIOUS_NAMES_KEY,
+    )
     sanitized_fields = {k: v for k, v in body.fields.items() if k not in server_owned}
 
     # Pitfall 3: reassign + flag_modified; never mutate in-place
@@ -1027,6 +1037,11 @@ def edit_atrativo(
     decided: dict[str, Any] = {}
     if renamed:
         normalized[NOME_ACEITO_KEY] = decided[NOME_ACEITO_KEY] = normalized.get("name")
+        # The name it had stays searchable on the platform (an alias, #193).
+        old_name = (rio.normalized or {}).get("name")
+        previous = list(normalized.get(PREVIOUS_NAMES_KEY) or [])
+        if old_name and old_name not in previous:
+            normalized[PREVIOUS_NAMES_KEY] = [*previous, old_name]
     rio.normalized = normalized
     flag_modified(rio, "normalized")
 

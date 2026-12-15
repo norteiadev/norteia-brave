@@ -1079,7 +1079,12 @@ def test_edit_without_municipio_only_merges_fields(client, db_session: Session, 
 
     assert r.status_code == 200, r.text
     db_session.expire_all()
-    assert rio.normalized == {"name": "Depois", "municipio_id": "x", "nome_aceito": "Depois"}
+    assert rio.normalized == {
+        "name": "Depois",
+        "municipio_id": "x",
+        "nome_aceito": "Depois",
+        "nomes_anteriores": ["Antes"],
+    }
     assert rio.municipio_id is None and rio.processed_at is None
 
 
@@ -1115,6 +1120,26 @@ def test_edit_name_accepts_it_and_releases_a_record_held_for_name_review(
     assert rio.normalized["nome_aceito"] == new_name
     # Never published: nothing to queue.
     assert r.json()["push_queued"] is False and enqueued == []
+
+
+@pytest.mark.integration
+def test_rename_keeps_each_previous_name_once_and_the_steward_cannot_set_the_list(
+    client, db_session: Session, unlock_editing
+):
+    """The names a record had are kept for the platform's search (#193); the list is the server's."""
+    rio = _make_atrativo(
+        db_session, uf=_UF, routing="dlq", normalized={"name": "Um", "municipio_id": "x"}
+    )
+    db_session.commit()
+
+    assert _edit(client, rio, name="Dois", nomes_anteriores=["Forjado"]).status_code == 200
+    assert _edit(client, rio, name="Um").status_code == 200
+    assert _edit(client, rio, name="Dois").status_code == 200
+    assert _edit(client, rio, name="Dois", tips="x").status_code == 200  # not a rename
+
+    db_session.expire_all()
+    assert rio.normalized["name"] == "Dois"
+    assert rio.normalized["nomes_anteriores"] == ["Um", "Dois"]
 
 
 @pytest.mark.integration
